@@ -1,0 +1,6 @@
+{
+  "name": "CampusConnect",
+  "description": "A clean student portal for campus announcements, study partner matching, and shared academic resources.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
