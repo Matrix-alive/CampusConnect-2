@@ -10,15 +10,19 @@ import {
   ACCEPTED_FILE_TYPES,
   ALLOWED_AVATAR_TYPES,
   applyTheme,
+  BRANCH_OPTIONS,
   clearAllData,
   createNotice,
   createPartner,
   createResource,
+  DEFAULT_EXPIRATION_DAYS,
+  deleteMyAccount,
   deleteNotice,
   deletePartner,
   deleteResource,
   detectResourceTypeFromFile,
   escapeHTML,
+  formatBranchYear,
   formatDateTime,
   formatFileSize,
   formatShortDate,
@@ -32,14 +36,21 @@ import {
   loadCurrentSession,
   logoutUser,
   MAX_AVATAR_BYTES,
+  MAX_EXPIRATION_DAYS,
   MAX_UPLOAD_BYTES,
   onAuthStateChange,
+  parseBranchYear,
   resolveInitialTheme,
   setTheme,
+  SUBJECT_OPTIONS,
   subscribeToCampusUpdates,
   toggleFavorite,
+  updateNoticeExpiration,
+  updatePartnerExpiration,
   updateUserProfile,
+  validateExpirationDate,
   validateResourceFile,
+  YEAR_OPTIONS,
 } from './data.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -285,10 +296,72 @@ function renderEmptyState({ icon, title, description, ctaLabel, ctaAction, compa
   `;
 }
 
+function toLocalDateTimeInputValue(dateOrIso) {
+  const date = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function getExpirationBounds(createdAtIso = null) {
+  const nowMs = Date.now();
+  const minMs = Math.ceil((nowMs + 60 * 1000) / 60000) * 60000;
+  const parsedCreated = createdAtIso ? new Date(createdAtIso).getTime() : NaN;
+  const baseMs = Number.isNaN(parsedCreated) ? nowMs : parsedCreated;
+  const maxMs = Math.floor((baseMs + MAX_EXPIRATION_DAYS * 24 * 60 * 60 * 1000) / 60000) * 60000;
+  const defaultMs = Math.min(
+    Math.floor((nowMs + DEFAULT_EXPIRATION_DAYS * 24 * 60 * 60 * 1000) / 60000) * 60000,
+    maxMs,
+  );
+  return {
+    minIso: new Date(minMs).toISOString(),
+    maxIso: new Date(maxMs).toISOString(),
+    minInput: toLocalDateTimeInputValue(new Date(minMs)),
+    maxInput: toLocalDateTimeInputValue(new Date(maxMs)),
+    defaultInput: toLocalDateTimeInputValue(new Date(defaultMs)),
+    maxReached: maxMs <= minMs,
+  };
+}
+
+function isPostUnexpired(post, nowMs = Date.now()) {
+  if (!post?.expiresAt) return true;
+  const expiresMs = Date.parse(post.expiresAt);
+  return Number.isNaN(expiresMs) || expiresMs > nowMs;
+}
+
 function renderNoticeCard(notice, highlightQuery = '') {
   const deadlineMeta = notice.dueDate
     ? `<span class="meta-sep" aria-hidden="true">·</span><span class="meta-warning tabular">Due ${escapeHTML(formatShortDate(notice.dueDate))}</span>`
     : '';
+  const expiryMeta = notice.expiresAt
+    ? `<span class="meta-sep" aria-hidden="true">·</span><span class="meta-expiry tabular">Expires ${escapeHTML(formatDateTime(notice.expiresAt))}</span>`
+    : '';
+  const ownerActions =
+    notice.authorId === state.session.userId
+      ? `<div class="item-card-actions">
+           <button
+             type="button"
+             class="icon-btn icon-btn-plain"
+             data-action="edit-notice-expiration"
+             data-id="${escapeHTML(notice.id)}"
+             aria-label="Edit deadline"
+             title="Edit deadline"
+           >
+             ${ICONS.edit}
+           </button>
+           <button
+             type="button"
+             class="icon-btn icon-btn-plain icon-btn-danger"
+             data-action="delete-notice"
+             data-id="${escapeHTML(notice.id)}"
+             aria-label="Delete notice"
+             title="Delete notice"
+           >
+             ${ICONS.trash}
+           </button>
+         </div>`
+      : '';
+
   return `
     <article class="item-card" data-notice-id="${escapeHTML(notice.id)}">
       <div class="item-card-top">
@@ -301,24 +374,11 @@ function renderNoticeCard(notice, highlightQuery = '') {
             ${deadlineMeta}
           </div>
         </div>
-        ${
-          notice.authorId === state.session.userId
-            ? `<button
-                 type="button"
-                 class="icon-btn icon-btn-plain icon-btn-danger"
-                 data-action="delete-notice"
-                 data-id="${escapeHTML(notice.id)}"
-                 aria-label="Delete notice"
-                 title="Delete notice"
-               >
-                 ${ICONS.trash}
-               </button>`
-            : ''
-        }
+        ${ownerActions}
       </div>
       <p class="item-card-body">${highlightText(notice.description, highlightQuery)}</p>
       <div class="item-card-footer">
-        <span class="meta-line">Posted by <strong>${escapeHTML(notice.authorName || 'Student')}</strong></span>
+        <span class="meta-line">Posted by <strong>${escapeHTML(notice.authorName || 'Student')}</strong>${expiryMeta}</span>
       </div>
     </article>
   `;
@@ -326,15 +386,29 @@ function renderNoticeCard(notice, highlightQuery = '') {
 
 function renderPartnerCard(partner) {
   const isCreator = partner.creatorId === state.session.userId;
-  const deleteBtn = isCreator
-    ? `<button
-         type="button"
-         class="icon-btn icon-btn-plain icon-btn-danger"
-         data-action="delete-partner"
-         data-id="${escapeHTML(partner.id)}"
-         aria-label="Delete study request"
-         title="Delete study request"
-       >${ICONS.trash}</button>`
+  const ownerActions = isCreator
+    ? `<div class="item-card-actions">
+         <button
+           type="button"
+           class="icon-btn icon-btn-plain"
+           data-action="edit-partner-expiration"
+           data-id="${escapeHTML(partner.id)}"
+           aria-label="Edit deadline"
+           title="Edit deadline"
+         >${ICONS.edit}</button>
+         <button
+           type="button"
+           class="icon-btn icon-btn-plain icon-btn-danger"
+           data-action="delete-partner"
+           data-id="${escapeHTML(partner.id)}"
+           aria-label="Delete study request"
+           title="Delete study request"
+         >${ICONS.trash}</button>
+       </div>`
+    : '';
+
+  const expiryMeta = partner.expiresAt
+    ? `<span class="meta-sep" aria-hidden="true">·</span><span class="meta-expiry tabular">Expires ${escapeHTML(formatDateTime(partner.expiresAt))}</span>`
     : '';
 
   const noteHtml = partner.note
@@ -352,7 +426,7 @@ function renderPartnerCard(partner) {
             <span>${escapeHTML(partner.mode)}</span>
           </div>
         </div>
-        ${deleteBtn}
+        ${ownerActions}
       </div>
 
       ${noteHtml}
@@ -373,7 +447,7 @@ function renderPartnerCard(partner) {
       </div>
 
       <div class="item-card-footer">
-        <span class="meta-line tabular">${escapeHTML(formatDateTime(partner.createdAt))}</span>
+        <span class="meta-line tabular">${escapeHTML(formatDateTime(partner.createdAt))}${expiryMeta}</span>
         <button
           type="button"
           class="btn btn-secondary btn-sm"
@@ -638,10 +712,20 @@ function renderNoticesView() {
   `;
 }
 
+function buildSubjectFilterOptions(items) {
+  const known = new Set(SUBJECT_OPTIONS);
+  const legacySubjects = Array.from(
+    new Set(
+      items
+        .map((item) => String(item?.subject || '').trim())
+        .filter((subj) => subj && !known.has(subj)),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+  return [...SUBJECT_OPTIONS, ...legacySubjects];
+}
+
 function renderPartnersView() {
-  const subjects = Array.from(new Set(state.partners.map((p) => p.subject).filter(Boolean))).sort((a, b) =>
-    a.localeCompare(b)
-  );
+  const subjects = buildSubjectFilterOptions(state.partners);
   if (state.filters.partnerSubject !== 'All' && !subjects.includes(state.filters.partnerSubject)) {
     state.filters.partnerSubject = 'All';
   }
@@ -709,9 +793,7 @@ function renderPartnersView() {
 }
 
 function renderResourcesView() {
-  const subjects = Array.from(new Set(state.resources.map((r) => r.subject).filter(Boolean))).sort((a, b) =>
-    a.localeCompare(b)
-  );
+  const subjects = buildSubjectFilterOptions(state.resources);
   if (state.filters.resourceSubject !== 'All' && !subjects.includes(state.filters.resourceSubject)) {
     state.filters.resourceSubject = 'All';
   }
@@ -897,6 +979,7 @@ function renderSearchResultsView() {
 function renderProfileView() {
   const s = state.session;
   const isEditing = Boolean(state.profileEditing);
+  const parsedBranchYear = parseBranchYear(s.branchYear);
 
   const activeAvatarSrc = state.pendingAvatarRemove
     ? ''
@@ -951,18 +1034,55 @@ function renderProfileView() {
 
         <div class="form-grid-2">
           <div class="field">
-            <label class="field-label" for="profile-branch">Branch / Year</label>
-            <input id="profile-branch" type="text" class="input" value="${escapeHTML(s.branchYear || '')}" placeholder="e.g. CSE / 3rd Year" required />
+            <label class="field-label" for="profile-branch">Branch / Department</label>
+            <select id="profile-branch" class="select" required>
+              <option value="" disabled ${parsedBranchYear.branch ? '' : 'selected'}>Select branch / department</option>
+              ${BRANCH_OPTIONS.map(
+                (branch) =>
+                  `<option value="${escapeHTML(branch)}" ${parsedBranchYear.branch === branch ? 'selected' : ''}>${escapeHTML(branch)}</option>`,
+              ).join('')}
+            </select>
             <span id="profile-branch-error" class="field-error" role="alert"></span>
           </div>
 
           <div class="field">
-            <label class="field-label" for="profile-student-id">
-              <span>Student ID</span>
-              <span class="field-optional">Optional</span>
-            </label>
-            <input id="profile-student-id" type="text" class="input" value="${escapeHTML(s.studentId || '')}" placeholder="e.g. CS2026-014" />
+            <label class="field-label" for="profile-year">B.Tech / Study Year</label>
+            <select id="profile-year" class="select" required>
+              <option value="" disabled ${parsedBranchYear.year ? '' : 'selected'}>Select year</option>
+              ${YEAR_OPTIONS.map(
+                (year) =>
+                  `<option value="${escapeHTML(year)}" ${parsedBranchYear.year === year ? 'selected' : ''}>${escapeHTML(year)}</option>`,
+              ).join('')}
+            </select>
+            <span id="profile-year-error" class="field-error" role="alert"></span>
           </div>
+        </div>
+
+        <div id="profile-branch-other-group" class="field ${parsedBranchYear.branch === 'Other' ? '' : 'hidden'}">
+          <label class="field-label" for="profile-branch-other">Specify Your Branch / Stream</label>
+          <input
+            id="profile-branch-other"
+            type="text"
+            class="input"
+            maxlength="60"
+            value="${escapeHTML(parsedBranchYear.customBranch || '')}"
+            placeholder="e.g. Biotechnology, Chemical Engineering"
+            ${parsedBranchYear.branch === 'Other' ? 'required' : ''}
+          />
+          <span id="profile-branch-other-error" class="field-error" role="alert"></span>
+        </div>
+        ${
+          s.branchYear && !parsedBranchYear.year
+            ? `<p class="field-hint" style="margin-top: -6px;">Previously saved as "${escapeHTML(s.branchYear)}". Confirm your branch and study year above to standardize your profile.</p>`
+            : ''
+        }
+
+        <div class="field">
+          <label class="field-label" for="profile-student-id">
+            <span>Student ID / School ID</span>
+            <span class="field-optional">Optional</span>
+          </label>
+          <input id="profile-student-id" type="text" class="input" value="${escapeHTML(s.studentId || '')}" placeholder="e.g. CS2026-014" />
         </div>
 
         <div class="profile-form-actions">
@@ -1054,6 +1174,19 @@ function renderProfileView() {
             </div>
             <button type="button" class="btn btn-danger-outline" data-action="confirm-clear-data">
               Clear My Data
+            </button>
+          </div>
+        </div>
+
+        <!-- Delete Account -->
+        <div class="settings-card settings-card-danger">
+          <div class="setting-row">
+            <div>
+              <h2 class="settings-card-title settings-card-title-danger">Delete Account</h2>
+              <p class="settings-card-desc">Permanently delete your CampusConnect account, profile, posts, and uploaded files. This cannot be undone.</p>
+            </div>
+            <button type="button" class="btn btn-danger-outline" data-action="confirm-delete-account">
+              Delete Account
             </button>
           </div>
         </div>
@@ -1165,7 +1298,11 @@ function cleanupActivePreviewResources() {
   }
 }
 
-function closeModal() {
+let isModalCloseLocked = false;
+
+function closeModal(force = false) {
+  if (isModalCloseLocked && !force) return;
+  isModalCloseLocked = false;
   cleanupActivePreviewResources();
   modalRoot.innerHTML = '';
   document.body.style.overflow = '';
@@ -1200,7 +1337,7 @@ function openModal({ title, bodyHtml, footerHtml, size = 'md', onMount }) {
     if (e.target === backdrop) closeModal();
   });
   modalRoot.querySelectorAll('[data-close-modal]').forEach((btn) => {
-    btn.addEventListener('click', closeModal);
+    btn.addEventListener('click', () => closeModal());
   });
 
   if (typeof onMount === 'function') {
@@ -1236,6 +1373,120 @@ function openConfirmModal({ title, message, confirmLabel = 'Delete', onConfirm }
   });
 }
 
+function openDeleteAccountModal() {
+  let isDeleting = false;
+
+  openModal({
+    title: 'Delete Account',
+    size: 'sm',
+    bodyHtml: `
+      <div class="danger-warning-box" role="alert">
+        <p class="danger-warning-title">This action is permanent and cannot be undone.</p>
+        <p class="danger-warning-text">Deleting your account will permanently remove:</p>
+        <ul class="danger-warning-list">
+          <li>Your CampusConnect account and sign-in access</li>
+          <li>Your profile details and avatar image</li>
+          <li>Your posted notices, study requests, and favourites</li>
+          <li>Your shared resources and uploaded files (including other students' bookmarks to them)</li>
+        </ul>
+      </div>
+      <div class="field" style="margin-top: 16px;">
+        <label class="field-label" for="delete-account-confirm-input">
+          Type <strong>DELETE</strong> to confirm
+        </label>
+        <input
+          type="text"
+          id="delete-account-confirm-input"
+          class="field-input"
+          placeholder="DELETE"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+        />
+      </div>
+      <div class="form-alert" id="delete-account-error" role="alert" style="margin-top: 12px;"></div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary btn-sm" id="delete-account-cancel" data-close-modal>Cancel</button>
+      <button type="button" class="btn btn-danger btn-sm" id="delete-account-submit" disabled>Confirm Delete Account</button>
+    `,
+    onMount: (root) => {
+      const input = root.querySelector('#delete-account-confirm-input');
+      const errorEl = root.querySelector('#delete-account-error');
+      const cancelBtn = root.querySelector('#delete-account-cancel');
+      const submitBtn = root.querySelector('#delete-account-submit');
+      const closeBtns = root.querySelectorAll('[data-close-modal]');
+
+      const syncConfirmEnabled = () => {
+        if (isDeleting) return;
+        submitBtn.disabled = input.value.trim() !== 'DELETE';
+      };
+
+      const setError = (message) => {
+        if (!message) {
+          errorEl.textContent = '';
+          errorEl.classList.remove('is-visible');
+          return;
+        }
+        errorEl.textContent = message;
+        errorEl.classList.add('is-visible');
+      };
+
+      const setBusy = (busy) => {
+        isDeleting = busy;
+        isModalCloseLocked = busy;
+        input.disabled = busy;
+        if (cancelBtn) cancelBtn.disabled = busy;
+        closeBtns.forEach((btn) => {
+          btn.disabled = busy;
+        });
+        if (busy) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Deleting...';
+        } else {
+          submitBtn.textContent = 'Confirm Delete Account';
+          syncConfirmEnabled();
+        }
+      };
+
+      const handleDelete = async () => {
+        if (isDeleting || input.value.trim() !== 'DELETE') return;
+        setError('');
+        setBusy(true);
+
+        try {
+          await deleteMyAccount();
+          isModalCloseLocked = false;
+          unsubscribeRealtime();
+          unsubscribeAuth();
+          clearPendingAvatarState();
+          window.location.replace('./index.html');
+        } catch (err) {
+          const message =
+            err?.message || 'Could not delete your account. Please try again.';
+          setBusy(false);
+          setError(message);
+          showToast(message, 'error');
+        }
+      };
+
+      input.addEventListener('input', () => {
+        setError('');
+        syncConfirmEnabled();
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          handleDelete();
+        }
+      });
+
+      submitBtn.addEventListener('click', handleDelete);
+    },
+  });
+}
+
 function setModalFieldError(inputId, errorId, message) {
   const input = document.getElementById(inputId);
   const error = document.getElementById(errorId);
@@ -1262,6 +1513,9 @@ function clearModalErrors(form) {
 
 function openPostNoticeModal() {
   const categories = NOTICE_CATEGORIES.filter((c) => c !== 'All');
+  const bounds = getExpirationBounds();
+  let isSubmitting = false;
+
   openModal({
     title: 'Post Notice',
     bodyHtml: `
@@ -1290,6 +1544,21 @@ function openPostNoticeModal() {
         </div>
 
         <div class="field">
+          <label class="field-label" for="notice-expires">Expires At</label>
+          <input
+            id="notice-expires"
+            type="datetime-local"
+            class="input"
+            value="${escapeHTML(bounds.defaultInput)}"
+            min="${escapeHTML(bounds.minInput)}"
+            max="${escapeHTML(bounds.maxInput)}"
+            required
+          />
+          <span class="field-hint">Required. Default ${DEFAULT_EXPIRATION_DAYS} days. Max ${MAX_EXPIRATION_DAYS} days from creation.</span>
+          <span id="notice-expires-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="field">
           <label class="field-label" for="notice-description">Description</label>
           <textarea id="notice-description" class="textarea" placeholder="Share clear details, room numbers, or submission notes." required></textarea>
           <span id="notice-description-error" class="field-error" role="alert"></span>
@@ -1302,18 +1571,23 @@ function openPostNoticeModal() {
       </form>
     `,
     footerHtml: `
-      <button type="button" class="btn btn-secondary btn-sm" data-close-modal>Cancel</button>
-      <button type="submit" form="notice-modal-form" class="btn btn-primary btn-sm">Publish Notice</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="notice-modal-cancel" data-close-modal>Cancel</button>
+      <button type="submit" form="notice-modal-form" class="btn btn-primary btn-sm" id="notice-modal-submit">Publish Notice</button>
     `,
     onMount: (root) => {
       const form = root.querySelector('#notice-modal-form');
+      const submitBtn = root.querySelector('#notice-modal-submit');
+      const cancelBtn = root.querySelector('#notice-modal-cancel');
+
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (isSubmitting) return;
         clearModalErrors(form);
 
         const title = root.querySelector('#notice-title').value.trim();
         const category = root.querySelector('#notice-category').value;
         const dueDate = root.querySelector('#notice-due').value;
+        const expiresLocal = root.querySelector('#notice-expires').value;
         const description = root.querySelector('#notice-description').value.trim();
 
         let valid = true;
@@ -1325,7 +1599,31 @@ function openPostNoticeModal() {
           setModalFieldError('notice-description', 'notice-description-error', 'Add a short description.');
           valid = false;
         }
+
+        let expiresAtIso = '';
+        if (!expiresLocal) {
+          setModalFieldError('notice-expires', 'notice-expires-error', 'Choose an expiration deadline.');
+          valid = false;
+        } else {
+          const parsed = new Date(expiresLocal);
+          if (Number.isNaN(parsed.getTime())) {
+            setModalFieldError('notice-expires', 'notice-expires-error', 'Enter a valid expiration date and time.');
+            valid = false;
+          } else {
+            expiresAtIso = parsed.toISOString();
+            const expErr = validateExpirationDate(expiresAtIso);
+            if (expErr) {
+              setModalFieldError('notice-expires', 'notice-expires-error', expErr);
+              valid = false;
+            }
+          }
+        }
         if (!valid) return;
+
+        isSubmitting = true;
+        submitBtn.disabled = true;
+        cancelBtn.disabled = true;
+        submitBtn.textContent = 'Publishing...';
 
         try {
           await createNotice({
@@ -1334,14 +1632,22 @@ function openPostNoticeModal() {
             dueDate,
             description,
             authorName: state.session.name,
-            authorId: state.session.userId,
+            expiresAt: expiresAtIso,
           });
           state.notices = await getNotices();
           closeModal();
           render();
           showToast('Notice posted successfully.', 'success');
         } catch (err) {
-          showToast(err.message || 'Could not post notice.', 'error');
+          const message = err.message || 'Could not post notice.';
+          if (message.toLowerCase().includes('expir')) {
+            setModalFieldError('notice-expires', 'notice-expires-error', message);
+          }
+          showToast(message, 'error');
+          isSubmitting = false;
+          submitBtn.disabled = false;
+          cancelBtn.disabled = false;
+          submitBtn.textContent = 'Publish Notice';
         }
       });
     },
@@ -1349,6 +1655,9 @@ function openPostNoticeModal() {
 }
 
 function openPostPartnerModal() {
+  const bounds = getExpirationBounds();
+  let isSubmitting = false;
+
   openModal({
     title: 'Post Study Request',
     bodyHtml: `
@@ -1361,7 +1670,10 @@ function openPostPartnerModal() {
         <div class="form-grid-2">
           <div class="field">
             <label class="field-label" for="partner-subject">Subject</label>
-            <input id="partner-subject" type="text" class="input" placeholder="e.g. Linear Algebra" required />
+            <select id="partner-subject" class="select" required>
+              <option value="" disabled selected>Select subject</option>
+              ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
+            </select>
             <span id="partner-subject-error" class="field-error" role="alert"></span>
           </div>
 
@@ -1394,6 +1706,21 @@ function openPostPartnerModal() {
         </div>
 
         <div class="field">
+          <label class="field-label" for="partner-expires">Expires At</label>
+          <input
+            id="partner-expires"
+            type="datetime-local"
+            class="input"
+            value="${escapeHTML(bounds.defaultInput)}"
+            min="${escapeHTML(bounds.minInput)}"
+            max="${escapeHTML(bounds.maxInput)}"
+            required
+          />
+          <span class="field-hint">Required. Default ${DEFAULT_EXPIRATION_DAYS} days. Max ${MAX_EXPIRATION_DAYS} days from creation.</span>
+          <span id="partner-expires-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="field">
           <label class="field-label" for="partner-note">
             <span>Short Note</span>
             <span class="field-optional">Optional</span>
@@ -1403,13 +1730,17 @@ function openPostPartnerModal() {
       </form>
     `,
     footerHtml: `
-      <button type="button" class="btn btn-secondary btn-sm" data-close-modal>Cancel</button>
-      <button type="submit" form="partner-modal-form" class="btn btn-primary btn-sm">Post Request</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="partner-modal-cancel" data-close-modal>Cancel</button>
+      <button type="submit" form="partner-modal-form" class="btn btn-primary btn-sm" id="partner-modal-submit">Post Request</button>
     `,
     onMount: (root) => {
       const form = root.querySelector('#partner-modal-form');
+      const submitBtn = root.querySelector('#partner-modal-submit');
+      const cancelBtn = root.querySelector('#partner-modal-cancel');
+
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (isSubmitting) return;
         clearModalErrors(form);
 
         const subject = root.querySelector('#partner-subject').value.trim();
@@ -1417,11 +1748,12 @@ function openPostPartnerModal() {
         const topic = root.querySelector('#partner-topic').value.trim();
         const timeSlot = root.querySelector('#partner-timeslot').value.trim();
         const contact = root.querySelector('#partner-contact').value.trim();
+        const expiresLocal = root.querySelector('#partner-expires').value;
         const note = root.querySelector('#partner-note').value.trim();
 
         let valid = true;
         if (!subject) {
-          setModalFieldError('partner-subject', 'partner-subject-error', 'Enter the subject.');
+          setModalFieldError('partner-subject', 'partner-subject-error', 'Select a subject.');
           valid = false;
         }
         if (!topic) {
@@ -1436,7 +1768,31 @@ function openPostPartnerModal() {
           setModalFieldError('partner-contact', 'partner-contact-error', 'Provide an email or handle.');
           valid = false;
         }
+
+        let expiresAtIso = '';
+        if (!expiresLocal) {
+          setModalFieldError('partner-expires', 'partner-expires-error', 'Choose an expiration deadline.');
+          valid = false;
+        } else {
+          const parsed = new Date(expiresLocal);
+          if (Number.isNaN(parsed.getTime())) {
+            setModalFieldError('partner-expires', 'partner-expires-error', 'Enter a valid expiration date and time.');
+            valid = false;
+          } else {
+            expiresAtIso = parsed.toISOString();
+            const expErr = validateExpirationDate(expiresAtIso);
+            if (expErr) {
+              setModalFieldError('partner-expires', 'partner-expires-error', expErr);
+              valid = false;
+            }
+          }
+        }
         if (!valid) return;
+
+        isSubmitting = true;
+        submitBtn.disabled = true;
+        cancelBtn.disabled = true;
+        submitBtn.textContent = 'Posting...';
 
         try {
           await createPartner({
@@ -1447,14 +1803,140 @@ function openPostPartnerModal() {
             timeSlot,
             contact,
             note,
-            creatorId: state.session.userId,
+            expiresAt: expiresAtIso,
           });
           state.partners = await getPartners();
           closeModal();
           render();
           showToast('Study request posted.', 'success');
         } catch (err) {
-          showToast(err.message || 'Could not post study request.', 'error');
+          const message = err.message || 'Could not post study request.';
+          if (message.toLowerCase().includes('expir')) {
+            setModalFieldError('partner-expires', 'partner-expires-error', message);
+          }
+          showToast(message, 'error');
+          isSubmitting = false;
+          submitBtn.disabled = false;
+          cancelBtn.disabled = false;
+          submitBtn.textContent = 'Post Request';
+        }
+      });
+    },
+  });
+}
+
+function openEditExpirationModal({ kind, item }) {
+  if (!item) return;
+  const isNotice = kind === 'notice';
+  const label = isNotice ? item.title : item.topic;
+  const bounds = getExpirationBounds(item.createdAt);
+  const currentLocal = toLocalDateTimeInputValue(item.expiresAt);
+  let isSaving = false;
+
+  openModal({
+    title: isNotice ? 'Edit Notice Deadline' : 'Edit Study Request Deadline',
+    size: 'sm',
+    bodyHtml: `
+      <form id="edit-expiration-form" class="form-stack" novalidate>
+        <p style="color: var(--text-secondary); font-size: 0.9rem;">
+          Update when <strong>${escapeHTML(label)}</strong> expires and disappears from campus listings.
+        </p>
+
+        <div class="field">
+          <label class="field-label" for="edit-expires-input">Expires At</label>
+          <input
+            id="edit-expires-input"
+            type="datetime-local"
+            class="input"
+            value="${escapeHTML(currentLocal)}"
+            min="${escapeHTML(bounds.minInput)}"
+            max="${escapeHTML(bounds.maxInput)}"
+            ${bounds.maxReached ? 'disabled' : ''}
+            required
+          />
+          <span class="field-hint">
+            ${
+              bounds.maxReached
+                ? `This post has reached its ${MAX_EXPIRATION_DAYS}-day limit and can no longer be extended.`
+                : `Must be in the future. Max allowed: ${escapeHTML(formatDateTime(bounds.maxIso))} (${MAX_EXPIRATION_DAYS} days from creation).`
+            }
+          </span>
+          <span id="edit-expires-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="form-alert" id="edit-expiration-alert" role="alert"></div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary btn-sm" id="edit-expires-cancel" data-close-modal>Cancel</button>
+      <button type="submit" form="edit-expiration-form" class="btn btn-primary btn-sm" id="edit-expires-submit" ${bounds.maxReached ? 'disabled' : ''}>Save Deadline</button>
+    `,
+    onMount: (root) => {
+      const form = root.querySelector('#edit-expiration-form');
+      const input = root.querySelector('#edit-expires-input');
+      const alertEl = root.querySelector('#edit-expiration-alert');
+      const cancelBtn = root.querySelector('#edit-expires-cancel');
+      const submitBtn = root.querySelector('#edit-expires-submit');
+
+      const setAlert = (msg) => {
+        if (!msg) {
+          alertEl.textContent = '';
+          alertEl.classList.remove('is-visible');
+          return;
+        }
+        alertEl.textContent = msg;
+        alertEl.classList.add('is-visible');
+      };
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (isSaving || bounds.maxReached) return;
+        clearModalErrors(form);
+        setAlert('');
+
+        const localValue = input.value;
+        if (!localValue) {
+          setModalFieldError('edit-expires-input', 'edit-expires-error', 'Choose an expiration deadline.');
+          return;
+        }
+        const parsed = new Date(localValue);
+        if (Number.isNaN(parsed.getTime())) {
+          setModalFieldError('edit-expires-input', 'edit-expires-error', 'Enter a valid expiration date and time.');
+          return;
+        }
+        const isoValue = parsed.toISOString();
+        const expErr = validateExpirationDate(isoValue, item.createdAt);
+        if (expErr) {
+          setModalFieldError('edit-expires-input', 'edit-expires-error', expErr);
+          return;
+        }
+
+        isSaving = true;
+        input.disabled = true;
+        cancelBtn.disabled = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
+
+        try {
+          if (isNotice) {
+            await updateNoticeExpiration(item.id, isoValue);
+            state.notices = await getNotices();
+          } else {
+            await updatePartnerExpiration(item.id, isoValue);
+            state.partners = await getPartners();
+          }
+          closeModal();
+          render();
+          showToast('Expiration deadline updated.', 'success');
+        } catch (err) {
+          const message = err?.message || 'Could not update expiration deadline.';
+          setAlert(message);
+          showToast(message, 'error');
+          isSaving = false;
+          input.disabled = false;
+          cancelBtn.disabled = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Save Deadline';
         }
       });
     },
@@ -1524,7 +2006,10 @@ function openShareResourceModal() {
         <div class="form-grid-2">
           <div class="field">
             <label class="field-label" for="resource-subject">Subject</label>
-            <input id="resource-subject" type="text" class="input" placeholder="e.g. Database Systems" required />
+            <select id="resource-subject" class="select" required>
+              <option value="" disabled selected>Select subject</option>
+              ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
+            </select>
             <span id="resource-subject-error" class="field-error" role="alert"></span>
           </div>
 
@@ -1698,7 +2183,7 @@ function openShareResourceModal() {
           valid = false;
         }
         if (!subject) {
-          setModalFieldError('resource-subject', 'resource-subject-error', 'Enter the subject.');
+          setModalFieldError('resource-subject', 'resource-subject-error', 'Select a subject.');
           valid = false;
         }
         if (!valid) return;
@@ -2111,8 +2596,31 @@ function bindViewForms() {
       });
     }
 
-    profileForm.querySelectorAll('.input').forEach((input) => {
-      input.addEventListener('input', () => {
+    const profileBranchSelect = document.getElementById('profile-branch');
+    const profileBranchOtherGroup = document.getElementById('profile-branch-other-group');
+    const profileBranchOtherInput = document.getElementById('profile-branch-other');
+    if (profileBranchSelect && profileBranchOtherGroup && profileBranchOtherInput) {
+      profileBranchSelect.addEventListener('change', () => {
+        const isOther = profileBranchSelect.value === 'Other';
+        profileBranchOtherGroup.classList.toggle('hidden', !isOther);
+        profileBranchOtherInput.required = isOther;
+        if (!isOther) {
+          profileBranchOtherInput.value = '';
+          profileBranchOtherInput.classList.remove('is-invalid');
+          profileBranchOtherInput.removeAttribute('aria-invalid');
+          const errEl = document.getElementById('profile-branch-other-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('is-visible');
+          }
+        } else {
+          profileBranchOtherInput.focus();
+        }
+      });
+    }
+
+    profileForm.querySelectorAll('.input, .select').forEach((input) => {
+      const clearInvalid = () => {
         if (input.classList.contains('is-invalid')) {
           input.classList.remove('is-invalid');
           input.removeAttribute('aria-invalid');
@@ -2122,7 +2630,9 @@ function bindViewForms() {
             errEl.classList.remove('is-visible');
           }
         }
-      });
+      };
+      input.addEventListener('input', clearInvalid);
+      input.addEventListener('change', clearInvalid);
     });
 
     profileForm.addEventListener('submit', async (e) => {
@@ -2136,7 +2646,10 @@ function bindViewForms() {
 
       const name = document.getElementById('profile-name').value.trim();
       const email = document.getElementById('profile-email').value.trim();
-      const branchYear = document.getElementById('profile-branch').value.trim();
+      const branch = document.getElementById('profile-branch').value;
+      const customBranch = (document.getElementById('profile-branch-other')?.value || '').trim();
+      const year = document.getElementById('profile-year').value;
+      const branchYear = formatBranchYear(branch, year, customBranch);
       const studentId = document.getElementById('profile-student-id').value.trim();
 
       let valid = true;
@@ -2148,8 +2661,28 @@ function bindViewForms() {
         setModalFieldError('profile-email', 'profile-email-error', 'Enter a valid email address.');
         valid = false;
       }
-      if (!branchYear) {
-        setModalFieldError('profile-branch', 'profile-branch-error', 'Enter your branch and year.');
+      if (!branch) {
+        setModalFieldError('profile-branch', 'profile-branch-error', 'Select your branch or department.');
+        valid = false;
+      } else if (branch === 'Other') {
+        if (customBranch.length < 2) {
+          setModalFieldError(
+            'profile-branch-other',
+            'profile-branch-other-error',
+            'Enter your branch or stream (at least 2 characters).',
+          );
+          valid = false;
+        } else if (customBranch.includes('/')) {
+          setModalFieldError(
+            'profile-branch-other',
+            'profile-branch-other-error',
+            'Avoid using "/" in your branch or stream name.',
+          );
+          valid = false;
+        }
+      }
+      if (!year) {
+        setModalFieldError('profile-year', 'profile-year-error', 'Select your study year.');
         valid = false;
       }
       if (!valid) return;
@@ -2300,6 +2833,16 @@ document.addEventListener('click', async (e) => {
       state.filters.resourceType = 'All';
       render();
       break;
+    case 'edit-notice-expiration': {
+      const notice = state.notices.find((n) => n.id === id);
+      if (notice) openEditExpirationModal({ kind: 'notice', item: notice });
+      break;
+    }
+    case 'edit-partner-expiration': {
+      const partner = state.partners.find((p) => p.id === id);
+      if (partner) openEditExpirationModal({ kind: 'partner', item: partner });
+      break;
+    }
     case 'delete-notice':
       openConfirmModal({
         title: 'Delete notice?',
@@ -2404,6 +2947,9 @@ document.addEventListener('click', async (e) => {
           }
         },
       });
+      break;
+    case 'confirm-delete-account':
+      openDeleteAccountModal();
       break;
     default:
       break;
@@ -2559,7 +3105,24 @@ async function init() {
     onResourcesChange: refreshResourcesSafe,
   });
 
+  // Periodically remove posts whose expiration deadline passed while tab stayed open
+  const sweepExpiredPosts = () => {
+    const nowMs = Date.now();
+    const nextNotices = state.notices.filter((n) => isPostUnexpired(n, nowMs));
+    const nextPartners = state.partners.filter((p) => isPostUnexpired(p, nowMs));
+    if (
+      nextNotices.length !== state.notices.length ||
+      nextPartners.length !== state.partners.length
+    ) {
+      state.notices = nextNotices;
+      state.partners = nextPartners;
+      applyRealtimeUpdate();
+    }
+  };
+  const expirationSweepTimer = window.setInterval(sweepExpiredPosts, 60 * 1000);
+
   window.addEventListener('beforeunload', () => {
+    window.clearInterval(expirationSweepTimer);
     unsubscribeRealtime();
     unsubscribeAuth();
     clearPendingAvatarState();

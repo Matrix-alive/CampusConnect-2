@@ -29,6 +29,9 @@ export const STORAGE_BUCKETS = Object.freeze({
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per academic file
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB per profile picture
 export const MIN_PASSWORD_LENGTH = 8;
+export const DEFAULT_EXPIRATION_DAYS = 7;
+export const MAX_EXPIRATION_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const ALLOWED_AVATAR_TYPES = Object.freeze([
   'image/png',
@@ -157,6 +160,70 @@ const VALID_NOTICE_CATEGORIES = new Set(['Exam', 'Deadline', 'Event', 'Lab', 'Ge
 const VALID_STUDY_MODES = new Set(['Online', 'Library', 'Campus', 'Group']);
 const VALID_RESOURCE_TYPES = new Set(['PDF', 'Notes', 'Video', 'Link', 'Code']);
 
+export const BRANCH_OPTIONS = Object.freeze([
+  'CSE',
+  'CSE (Data Science)',
+  'CSE (AI & ML)',
+  'IT',
+  'ECE',
+  'EE',
+  'ME',
+  'CE',
+  'BCA',
+  'Other',
+]);
+
+export const YEAR_OPTIONS = Object.freeze([
+  '1st Year',
+  '2nd Year',
+  '3rd Year',
+  '4th Year',
+]);
+
+export const SUBJECT_OPTIONS = Object.freeze([
+  'Mathematics-I',
+  'Physics',
+  'Chemistry',
+  'Basic Electronics',
+  'Basic Electrical Engineering',
+  'Programming in C',
+  'Python Programming',
+  'Data Structures & Algorithms',
+  'Database Management Systems (DBMS)',
+  'Operating Systems',
+  'Computer Networks',
+  'Web Development',
+  'Engineering Drawing & Graphics',
+  'Mechanical Workshop',
+  'English / Humanities',
+  'General / Other',
+]);
+
+const BRANCH_OPTION_SET = new Set(BRANCH_OPTIONS);
+const YEAR_OPTION_SET = new Set(YEAR_OPTIONS);
+
+export function formatBranchYear(branch, year, customBranch = '') {
+  const cleanBranch =
+    branch === 'Other' ? String(customBranch || '').trim() : String(branch || '').trim();
+  const cleanYear = String(year || '').trim();
+  if (!cleanBranch || !cleanYear) return '';
+  return `${cleanBranch} / ${cleanYear}`;
+}
+
+export function parseBranchYear(branchYear) {
+  const raw = String(branchYear || '').trim();
+  if (!raw) return { branch: '', year: '', customBranch: '' };
+  const parts = raw.split('/').map((part) => part.trim());
+  if (parts.length !== 2) return { branch: '', year: '', customBranch: '' };
+  const [rawBranch, rawYear] = parts;
+  const isKnownBranch = BRANCH_OPTION_SET.has(rawBranch);
+  return {
+    branch: isKnownBranch ? rawBranch : rawBranch ? 'Other' : '',
+    year: YEAR_OPTION_SET.has(rawYear) ? rawYear : '',
+    customBranch: isKnownBranch ? '' : rawBranch,
+  };
+}
+
 /* --------------------------------------------------------------------------
  * Shared Utilities & Security Helpers
  * -------------------------------------------------------------------------- */
@@ -214,6 +281,45 @@ export function formatShortDate(dateStr) {
     day: 'numeric',
     year: 'numeric',
   });
+}
+
+/**
+ * Validates an expiration deadline ISO string against `now` (must be in the future)
+ * and `createdAtIso` (cannot exceed MAX_EXPIRATION_DAYS from original creation).
+ * Returns a beginner-friendly error message string, or '' when valid.
+ */
+export function validateExpirationDate(isoValue, createdAtIso = null) {
+  if (!isoValue || typeof isoValue !== 'string' || !isoValue.trim()) {
+    return 'Choose an expiration deadline.';
+  }
+  const expiresDate = new Date(isoValue);
+  if (Number.isNaN(expiresDate.getTime())) {
+    return 'Enter a valid expiration date and time.';
+  }
+
+  const nowMs = Date.now();
+  if (expiresDate.getTime() <= nowMs) {
+    return 'Expiration deadline must be in the future.';
+  }
+
+  let baseMs = nowMs;
+  let isEditingExisting = false;
+  if (createdAtIso) {
+    const parsedCreated = new Date(createdAtIso).getTime();
+    if (!Number.isNaN(parsedCreated)) {
+      baseMs = parsedCreated;
+      isEditingExisting = true;
+    }
+  }
+
+  const maxMs = baseMs + MAX_EXPIRATION_DAYS * DAY_MS;
+  if (expiresDate.getTime() > maxMs) {
+    return isEditingExisting
+      ? `Expiration deadline cannot be more than ${MAX_EXPIRATION_DAYS} days after the original creation date.`
+      : `Expiration deadline cannot be more than ${MAX_EXPIRATION_DAYS} days from now.`;
+  }
+
+  return '';
 }
 
 export function formatFileSize(bytes) {
@@ -850,6 +956,7 @@ function mapNoticeRow(row) {
     authorName: row.author_name,
     authorId: row.user_id,
     createdAt: row.created_at,
+    expiresAt: row.expires_at || '',
   };
 }
 
@@ -858,7 +965,8 @@ export async function getNotices() {
   await getAuthenticatedUser();
   const { data, error } = await client
     .from('notices')
-    .select('id, user_id, author_name, title, category, due_date, description, created_at')
+    .select('id, user_id, author_name, title, category, due_date, description, created_at, expires_at')
+    .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -867,16 +975,31 @@ export async function getNotices() {
   return Array.isArray(data) ? data.map(mapNoticeRow) : [];
 }
 
-export async function createNotice({ title, category, dueDate = '', description, authorName = '' }) {
+export async function createNotice({
+  title,
+  category,
+  dueDate = '',
+  description,
+  authorName = '',
+  expiresAt = '',
+}) {
   const client = getSupabaseClient();
   const authUser = await getAuthenticatedUser();
   const cleanTitle = String(title || '').trim();
   const cleanDesc = String(description || '').trim();
   const cleanCat = VALID_NOTICE_CATEGORIES.has(category) ? category : 'General';
   const cleanDue = String(dueDate || '').trim();
+  const candidateExpires =
+    String(expiresAt || '').trim() ||
+    new Date(Date.now() + DEFAULT_EXPIRATION_DAYS * DAY_MS).toISOString();
 
   if (!cleanTitle || !cleanDesc) {
     throw new Error('Title and description are required.');
+  }
+
+  const expirationError = validateExpirationDate(candidateExpires);
+  if (expirationError) {
+    throw new Error(expirationError);
   }
 
   const profile = await ensureProfileRow(authUser);
@@ -889,12 +1012,53 @@ export async function createNotice({ title, category, dueDate = '', description,
       category: cleanCat,
       due_date: cleanDue || null,
       description: cleanDesc,
+      expires_at: new Date(candidateExpires).toISOString(),
     })
-    .select('id, user_id, author_name, title, category, due_date, description, created_at')
+    .select('id, user_id, author_name, title, category, due_date, description, created_at, expires_at')
     .single();
 
   if (error) {
     throw friendlyDbError(error, 'Could not post notice.');
+  }
+  return mapNoticeRow(data);
+}
+
+export async function updateNoticeExpiration(id, expiresAt) {
+  const client = getSupabaseClient();
+  const authUser = await getAuthenticatedUser();
+
+  const { data: existing, error: fetchError } = await client
+    .from('notices')
+    .select('id, created_at')
+    .eq('id', id)
+    .eq('user_id', authUser.id)
+    .maybeSingle();
+
+  if (fetchError) {
+    throw friendlyDbError(fetchError, 'Could not verify this notice before updating its deadline.');
+  }
+  if (!existing) {
+    throw new Error('This notice has already expired or could not be found.');
+  }
+
+  const expirationError = validateExpirationDate(expiresAt, existing.created_at);
+  if (expirationError) {
+    throw new Error(expirationError);
+  }
+
+  const { data, error } = await client
+    .from('notices')
+    .update({ expires_at: new Date(expiresAt).toISOString() })
+    .eq('id', id)
+    .eq('user_id', authUser.id)
+    .select('id, user_id, author_name, title, category, due_date, description, created_at, expires_at')
+    .single();
+
+  if (error) {
+    if (error.code === 'PGRST116') {
+      throw new Error('This notice has already expired or cannot be updated.');
+    }
+    throw friendlyDbError(error, 'Could not update notice expiration deadline.');
   }
   return mapNoticeRow(data);
 }
@@ -930,6 +1094,7 @@ function mapPartnerRow(row) {
     note: row.note || '',
     creatorId: row.user_id,
     createdAt: row.created_at,
+    expiresAt: row.expires_at || '',
   };
 }
 
@@ -938,7 +1103,8 @@ export async function getPartners() {
   await getAuthenticatedUser();
   const { data, error } = await client
     .from('study_partner_requests')
-    .select('id, user_id, name, subject, topic, mode, time_slot, contact, note, created_at')
+    .select('id, user_id, name, subject, topic, mode, time_slot, contact, note, created_at, expires_at')
+    .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -955,10 +1121,20 @@ export async function createPartner({
   timeSlot,
   contact,
   note = '',
+  expiresAt = '',
 }) {
   const client = getSupabaseClient();
   const authUser = await getAuthenticatedUser();
   const cleanMode = VALID_STUDY_MODES.has(mode) ? mode : 'Online';
+  const candidateExpires =
+    String(expiresAt || '').trim() ||
+    new Date(Date.now() + DEFAULT_EXPIRATION_DAYS * DAY_MS).toISOString();
+
+  const expirationError = validateExpirationDate(candidateExpires);
+  if (expirationError) {
+    throw new Error(expirationError);
+  }
+
   const profile = await ensureProfileRow(authUser);
 
   const { data, error } = await client
@@ -972,12 +1148,53 @@ export async function createPartner({
       time_slot: String(timeSlot || '').trim(),
       contact: String(contact || '').trim(),
       note: String(note || '').trim(),
+      expires_at: new Date(candidateExpires).toISOString(),
     })
-    .select('id, user_id, name, subject, topic, mode, time_slot, contact, note, created_at')
+    .select('id, user_id, name, subject, topic, mode, time_slot, contact, note, created_at, expires_at')
     .single();
 
   if (error) {
     throw friendlyDbError(error, 'Could not post study request.');
+  }
+  return mapPartnerRow(data);
+}
+
+export async function updatePartnerExpiration(id, expiresAt) {
+  const client = getSupabaseClient();
+  const authUser = await getAuthenticatedUser();
+
+  const { data: existing, error: fetchError } = await client
+    .from('study_partner_requests')
+    .select('id, created_at')
+    .eq('id', id)
+    .eq('user_id', authUser.id)
+    .maybeSingle();
+
+  if (fetchError) {
+    throw friendlyDbError(fetchError, 'Could not verify this study request before updating its deadline.');
+  }
+  if (!existing) {
+    throw new Error('This study request has already expired or could not be found.');
+  }
+
+  const expirationError = validateExpirationDate(expiresAt, existing.created_at);
+  if (expirationError) {
+    throw new Error(expirationError);
+  }
+
+  const { data, error } = await client
+    .from('study_partner_requests')
+    .update({ expires_at: new Date(expiresAt).toISOString() })
+    .eq('id', id)
+    .eq('user_id', authUser.id)
+    .select('id, user_id, name, subject, topic, mode, time_slot, contact, note, created_at, expires_at')
+    .single();
+
+  if (error) {
+    if (error.code === 'PGRST116') {
+      throw new Error('This study request has already expired or cannot be updated.');
+    }
+    throw friendlyDbError(error, 'Could not update study request expiration deadline.');
   }
   return mapPartnerRow(data);
 }
@@ -1347,6 +1564,162 @@ export async function clearAllData() {
   }
 
   return { cleared: true, storageCleanupFailed };
+}
+
+/**
+ * Recursively lists and removes all files owned by `userId` under `${userId}/`
+ * inside a private Storage bucket. Empty folders are safely ignored.
+ */
+async function removeAllUserFilesInBucket(client, bucket, userId) {
+  const ownerPrefix = `${userId}/`;
+  const pageSize = 100;
+  const collectedPaths = [];
+  const pendingFolders = [userId];
+
+  while (pendingFolders.length > 0) {
+    const folder = pendingFolders.pop();
+    let offset = 0;
+
+    while (true) {
+      const { data: items, error: listError } = await client.storage
+        .from(bucket)
+        .list(folder, { limit: pageSize, offset });
+
+      if (listError) {
+        const msg = String(listError.message || '').toLowerCase();
+        const status = String(listError.statusCode || listError.status || '');
+        if (msg.includes('object not found') || status === '404') {
+          break;
+        }
+        if (msg.includes('bucket not found') || msg.includes('nosuchbucket')) {
+          throw new Error(
+            `The "${bucket}" storage bucket could not be found. Check your Supabase Storage configuration before deleting your account.`,
+          );
+        }
+        throw friendlyStorageError(
+          listError,
+          `Could not inspect your uploaded files in "${bucket}".`,
+        );
+      }
+
+      if (!Array.isArray(items) || items.length === 0) {
+        break;
+      }
+
+      for (const item of items) {
+        const name = String(item?.name || '');
+        if (!name || name === '.' || name === '..') continue;
+        const fullPath = `${folder}/${name}`;
+
+        if (item.id === null) {
+          // Placeholder entry representing a nested subfolder inside userId/
+          pendingFolders.push(fullPath);
+        } else if (fullPath.startsWith(ownerPrefix)) {
+          collectedPaths.push(fullPath);
+        }
+      }
+
+      if (items.length < pageSize) {
+        break;
+      }
+      offset += items.length;
+    }
+  }
+
+  if (collectedPaths.length === 0) {
+    return 0;
+  }
+
+  const batchSize = 100;
+  for (let i = 0; i < collectedPaths.length; i += batchSize) {
+    const batch = collectedPaths.slice(i, i + batchSize);
+    const { error: removeError } = await client.storage.from(bucket).remove(batch);
+    if (removeError) {
+      throw friendlyStorageError(
+        removeError,
+        `Could not remove your uploaded files from "${bucket}".`,
+      );
+    }
+  }
+
+  return collectedPaths.length;
+}
+
+/**
+ * Permanently deletes the signed-in student's account:
+ * 1. Removes all files under `${user.id}/` from private Storage buckets BEFORE
+ *    account deletion (while RLS ownership checks are still valid).
+ * 2. Calls the server-side `public.delete_my_account()` SECURITY DEFINER RPC.
+ * 3. Signs out locally and clears session/auth storage (preserving `cc_theme`).
+ */
+export async function deleteMyAccount() {
+  const client = getSupabaseClient();
+  const authUser = await getAuthenticatedUser();
+
+  // 1. Clean up private Storage files while auth.uid() is still valid.
+  await removeAllUserFilesInBucket(client, STORAGE_BUCKETS.RESOURCES, authUser.id);
+  await removeAllUserFilesInBucket(client, STORAGE_BUCKETS.AVATARS, authUser.id);
+
+  // 2. Delete the auth.users row via the trusted SECURITY DEFINER RPC.
+  const { error: rpcError } = await client.rpc('delete_my_account');
+  if (rpcError) {
+    if (isNetworkFetchError(rpcError)) {
+      throw createNetworkError('database');
+    }
+    const code = String(rpcError.code || '');
+    const msg = String(rpcError.message || '').toLowerCase();
+    if (code === '42883' || msg.includes('could not find the function')) {
+      throw new Error(
+        'Account deletion is not available right now because the delete_my_account database function was not found.',
+      );
+    }
+    if (code === '42501' || msg.includes('permission denied')) {
+      throw new Error(
+        'You do not have permission to delete this account. Please sign in again and retry.',
+      );
+    }
+    throw new Error(
+      rpcError.message || 'Could not delete your account. Please try again in a moment.',
+    );
+  }
+
+  // 3. Sign out locally (ignore errors if session was already invalidated by deletion).
+  try {
+    await client.auth.signOut({ scope: 'local' });
+  } catch {
+    // Continue clearing client state even if local sign-out throws.
+  }
+
+  // 4. Clear any leftover auth/session storage while preserving theme preference.
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.sessionStorage) {
+        window.sessionStorage.clear();
+      }
+      if (window.localStorage) {
+        const supabaseHost = getSupabaseHost();
+        const projectRef = supabaseHost ? supabaseHost.split('.')[0] : '';
+        const keysToRemove = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (!key || key === STORAGE_KEYS.THEME) continue;
+          if (
+            key.startsWith('sb-') &&
+            (!projectRef || key.includes(projectRef) || key.endsWith('-auth-token'))
+          ) {
+            keysToRemove.push(key);
+          }
+        }
+        for (const key of keysToRemove) {
+          window.localStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // Storage access errors should not block redirect after account deletion.
+  }
+
+  return true;
 }
 
 /* --------------------------------------------------------------------------

@@ -182,32 +182,50 @@
 
           <div class="form-grid-2">
             <div class="field">
-              <label class="field-label" for="signup-branch">Branch / Year</label>
-              <input
-                id="signup-branch"
-                name="branchYear"
-                type="text"
-                class="input"
-                placeholder="e.g. CSE / 2nd Year"
-                required
-              />
+              <label class="field-label" for="signup-branch">Branch / Department</label>
+              <select id="signup-branch" name="branch" class="select" required>
+                <option value="" disabled selected>Select branch / department</option>
+              </select>
               <span id="signup-branch-error" class="field-error" role="alert"></span>
             </div>
 
             <div class="field">
-              <label class="field-label" for="signup-student-id">
-                <span>Student ID</span>
-                <span class="field-optional">Optional</span>
-              </label>
-              <input
-                id="signup-student-id"
-                name="studentId"
-                type="text"
-                class="input"
-                placeholder="e.g. CS2026-014"
-              />
-              <span id="signup-student-id-error" class="field-error" role="alert"></span>
+              <label class="field-label" for="signup-year">B.Tech / Study Year</label>
+              <select id="signup-year" name="year" class="select" required>
+                <option value="" disabled selected>Select year</option>
+              </select>
+              <span id="signup-year-error" class="field-error" role="alert"></span>
             </div>
+          </div>
+
+          <div id="signup-branch-other-group" class="field hidden">
+            <label class="field-label" for="signup-branch-other">Specify Your Branch / Stream</label>
+            <input
+              id="signup-branch-other"
+              name="customBranch"
+              type="text"
+              class="input"
+              maxlength="60"
+              placeholder="e.g. Biotechnology, Chemical Engineering"
+            />
+            <span id="signup-branch-other-error" class="field-error" role="alert"></span>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="signup-student-id">
+              <span>Student ID / School ID</span>
+              <span class="field-optional">Optional</span>
+            </label>
+            <input
+              id="signup-student-id"
+              name="studentId"
+              type="text"
+              class="input"
+              placeholder="e.g. CS2026-014"
+              aria-describedby="signup-student-id-hint"
+            />
+            <span id="signup-student-id-hint" class="field-hint">Optional. Enter your college roll number or student ID if assigned.</span>
+            <span id="signup-student-id-error" class="field-error" role="alert"></span>
           </div>
 
           <div class="form-grid-2">
@@ -311,6 +329,40 @@
           <button type="submit" id="recovery-submit" class="btn btn-primary btn-block">Update Password</button>
         </form>
 
+        <!-- Email Verified Confirmation Panel -->
+        <div id="panel-verified" class="auth-status-panel hidden" role="status" aria-live="polite">
+          <div class="auth-status-icon is-success" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          </div>
+          <h2 class="auth-status-title">Email Verified!</h2>
+          <p class="auth-status-text">
+            Your CampusConnect account has been verified. You can safely close this tab or continue to sign in.
+          </p>
+          <button type="button" id="verify-continue-btn" class="btn btn-primary btn-block">
+            Continue to CampusConnect
+          </button>
+        </div>
+
+        <!-- Verification Link Error Panel -->
+        <div id="panel-verify-error" class="auth-status-panel hidden" role="alert">
+          <div class="auth-status-icon is-error" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 8v5" />
+              <path d="M12 16h.01" />
+            </svg>
+          </div>
+          <h2 id="verify-error-title" class="auth-status-title">Verification Link Expired</h2>
+          <p id="verify-error-text" class="auth-status-text">
+            This verification link is invalid or has expired. Please return to the sign-in page and request a new verification email.
+          </p>
+          <button type="button" id="verify-error-signin-btn" class="btn btn-primary btn-block">
+            Back to Sign In
+          </button>
+        </div>
+
         <p class="auth-footer-note" id="auth-switch-note">
           New to CampusConnect? Create a student account above to get started.
         </p>
@@ -326,6 +378,8 @@
     <script type="module">
       import {
         applyTheme,
+        BRANCH_OPTIONS,
+        formatBranchYear,
         getActiveAuthSession,
         isSupabaseConfigured,
         loginUser,
@@ -337,7 +391,46 @@
         resolveInitialTheme,
         setTheme,
         updatePassword,
+        YEAR_OPTIONS,
       } from './data.js';
+
+      // Populate fixed Branch & Year dropdowns from shared constants
+      const signupBranchSelect = document.getElementById('signup-branch');
+      const signupYearSelect = document.getElementById('signup-year');
+      const signupBranchOtherGroup = document.getElementById('signup-branch-other-group');
+      const signupBranchOtherInput = document.getElementById('signup-branch-other');
+
+      function syncSignupOtherBranch(focusInput = false) {
+        const isOther = signupBranchSelect.value === 'Other';
+        signupBranchOtherGroup.classList.toggle('hidden', !isOther);
+        signupBranchOtherInput.required = isOther;
+        if (!isOther) {
+          signupBranchOtherInput.value = '';
+          signupBranchOtherInput.classList.remove('is-invalid');
+          signupBranchOtherInput.removeAttribute('aria-invalid');
+          const errEl = document.getElementById('signup-branch-other-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('is-visible');
+          }
+        } else if (focusInput) {
+          signupBranchOtherInput.focus();
+        }
+      }
+
+      BRANCH_OPTIONS.forEach((branch) => {
+        const opt = document.createElement('option');
+        opt.value = branch;
+        opt.textContent = branch;
+        signupBranchSelect.appendChild(opt);
+      });
+      YEAR_OPTIONS.forEach((year) => {
+        const opt = document.createElement('option');
+        opt.value = year;
+        opt.textContent = year;
+        signupYearSelect.appendChild(opt);
+      });
+      signupBranchSelect.addEventListener('change', () => syncSignupOtherBranch(true));
 
       // Theme initialization & toggle
       const sunIcon = document.getElementById('theme-icon-sun');
@@ -378,6 +471,7 @@
         configBanner.classList.remove('hidden');
       }
 
+      const authHeader = document.querySelector('.auth-header');
       const authTabs = document.getElementById('auth-tabs');
       const tabSignin = document.getElementById('tab-signin');
       const tabSignup = document.getElementById('tab-signup');
@@ -385,15 +479,47 @@
       const panelSignup = document.getElementById('panel-signup');
       const panelForgot = document.getElementById('panel-forgot');
       const panelRecovery = document.getElementById('panel-recovery');
+      const panelVerified = document.getElementById('panel-verified');
+      const panelVerifyError = document.getElementById('panel-verify-error');
+      const verifyErrorTitle = document.getElementById('verify-error-title');
+      const verifyErrorText = document.getElementById('verify-error-text');
+      const verifyContinueBtn = document.getElementById('verify-continue-btn');
+      const verifyErrorSigninBtn = document.getElementById('verify-error-signin-btn');
       const authHeading = document.getElementById('auth-heading');
       const authSubtitle = document.getElementById('auth-subtitle');
       const authSwitchNote = document.getElementById('auth-switch-note');
       const resendBtnSignin = document.getElementById('resend-verification-btn');
       const resendBtnSignup = document.getElementById('signup-resend-btn');
 
+      // Inspect Supabase callback params before auth initialization finishes
+      const searchParams = new URLSearchParams(window.location.search);
+      const rawHash = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(rawHash);
+
+      const callbackType = (hashParams.get('type') || searchParams.get('type') || '').toLowerCase();
+      const callbackError = hashParams.get('error') || searchParams.get('error') || '';
+      const callbackErrorCode = (hashParams.get('error_code') || searchParams.get('error_code') || '').toLowerCase();
+      const callbackErrorDesc = hashParams.get('error_description') || searchParams.get('error_description') || '';
+      const hasVerifyError = Boolean(callbackError || callbackErrorCode || callbackErrorDesc);
+      const hasRecoveryCallback = !hasVerifyError && callbackType === 'recovery';
+      const hasVerificationSuccess =
+        !hasVerifyError &&
+        !hasRecoveryCallback &&
+        (callbackType === 'signup' ||
+          (hashParams.has('access_token') && callbackType !== 'invite') ||
+          searchParams.has('code'));
+      const shouldCleanCallbackUrl =
+        hasVerifyError ||
+        hasVerificationSuccess ||
+        hashParams.has('access_token') ||
+        hashParams.has('refresh_token') ||
+        searchParams.has('code');
+
       let lastVerificationEmail = '';
-      let inRecoveryMode =
-        window.location.hash.includes('recovery') || window.location.hash.includes('type=recovery');
+      let inRecoveryMode = hasRecoveryCallback || window.location.hash.includes('recovery');
+      let inVerificationMode = hasVerifyError || hasVerificationSuccess;
 
       function clearErrors(formEl) {
         formEl.querySelectorAll('.field-error').forEach((el) => {
@@ -435,7 +561,14 @@
       }
 
       function showMode(mode) {
-        [panelSignin, panelSignup, panelForgot, panelRecovery].forEach((p) => p.classList.add('hidden'));
+        [
+          panelSignin,
+          panelSignup,
+          panelForgot,
+          panelRecovery,
+          panelVerified,
+          panelVerifyError,
+        ].forEach((p) => p.classList.add('hidden'));
         resendBtnSignin.classList.add('hidden');
         resendBtnSignup.classList.add('hidden');
         clearErrors(panelSignin);
@@ -443,8 +576,11 @@
         clearErrors(panelForgot);
         clearErrors(panelRecovery);
 
+        const isStatusPanel = mode === 'verified' || mode === 'verify-error';
         const showTabs = mode === 'signin' || mode === 'signup';
         authTabs.classList.toggle('hidden', !showTabs);
+        if (authHeader) authHeader.classList.toggle('hidden', isStatusPanel);
+        authSwitchNote.classList.toggle('hidden', isStatusPanel);
 
         if (mode === 'signin') {
           tabSignin.setAttribute('aria-selected', 'true');
@@ -470,11 +606,21 @@
           authHeading.textContent = 'Set a new password';
           authSubtitle.textContent = 'Choose a strong password for your CampusConnect account.';
           authSwitchNote.textContent = 'Once saved, you will be redirected into your workspace.';
+        } else if (mode === 'verified') {
+          panelVerified.classList.remove('hidden');
+        } else if (mode === 'verify-error') {
+          panelVerifyError.classList.remove('hidden');
         }
       }
 
-      tabSignin.addEventListener('click', () => showMode('signin'));
-      tabSignup.addEventListener('click', () => showMode('signup'));
+      tabSignin.addEventListener('click', () => {
+        inVerificationMode = false;
+        showMode('signin');
+      });
+      tabSignup.addEventListener('click', () => {
+        inVerificationMode = false;
+        showMode('signup');
+      });
       document.getElementById('forgot-password-link').addEventListener('click', () => {
         const existingEmail = document.getElementById('signin-email').value.trim();
         if (existingEmail) {
@@ -484,21 +630,61 @@
       });
       document.getElementById('back-to-signin-btn').addEventListener('click', () => showMode('signin'));
 
-      if (inRecoveryMode) {
+      verifyContinueBtn.addEventListener('click', async () => {
+        verifyContinueBtn.disabled = true;
+        verifyContinueBtn.textContent = 'Opening...';
+        try {
+          const session = await getActiveAuthSession();
+          if (session) {
+            window.location.replace('./app.html');
+            return;
+          }
+        } catch {
+          // Fall back to the sign-in view if session check fails.
+        }
+        inVerificationMode = false;
+        verifyContinueBtn.disabled = false;
+        verifyContinueBtn.textContent = 'Continue to CampusConnect';
+        showMode('signin');
+      });
+
+      verifyErrorSigninBtn.addEventListener('click', () => {
+        inVerificationMode = false;
+        showMode('signin');
+      });
+
+      if (hasVerifyError) {
+        const isExpired =
+          callbackErrorCode === 'otp_expired' ||
+          callbackErrorDesc.toLowerCase().includes('expired');
+        verifyErrorTitle.textContent = isExpired
+          ? 'Verification Link Expired'
+          : 'Verification Failed';
+        verifyErrorText.textContent = isExpired
+          ? 'This verification link has expired. Please go back to the sign-in page and request a new verification email.'
+          : 'This verification link is invalid or has already been used. Please request a new link from the sign-in page.';
+        showMode('verify-error');
+      } else if (inRecoveryMode) {
         showMode('recovery');
+      } else if (hasVerificationSuccess) {
+        showMode('verified');
       }
 
       // Listen for Supabase PASSWORD_RECOVERY event from email reset link
       onAuthStateChange((event) => {
         if (event === 'PASSWORD_RECOVERY') {
           inRecoveryMode = true;
+          inVerificationMode = false;
           showMode('recovery');
         }
       });
 
-      // Redirect already-signed-in users (unless completing password recovery)
+      // Wait for Supabase Auth initialization (processes URL tokens/code), then scrub URL bar
       getActiveAuthSession().then((session) => {
-        if (session && !inRecoveryMode) {
+        if (shouldCleanCallbackUrl) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+        if (session && !inRecoveryMode && !inVerificationMode) {
           window.location.replace('./app.html');
         }
       });
@@ -584,7 +770,10 @@
 
         const name = document.getElementById('signup-name').value.trim();
         const email = document.getElementById('signup-email').value.trim();
-        const branchYear = document.getElementById('signup-branch').value.trim();
+        const branch = document.getElementById('signup-branch').value;
+        const customBranch = document.getElementById('signup-branch-other').value.trim();
+        const year = document.getElementById('signup-year').value;
+        const branchYear = formatBranchYear(branch, year, customBranch);
         const studentId = document.getElementById('signup-student-id').value.trim();
         const password = document.getElementById('signup-password').value;
         const confirmPassword = document.getElementById('signup-confirm').value;
@@ -598,8 +787,28 @@
           setFieldError('signup-email', 'signup-email-error', 'Enter a valid college email address.');
           valid = false;
         }
-        if (!branchYear) {
-          setFieldError('signup-branch', 'signup-branch-error', 'Enter your branch and year.');
+        if (!branch) {
+          setFieldError('signup-branch', 'signup-branch-error', 'Select your branch or department.');
+          valid = false;
+        } else if (branch === 'Other') {
+          if (customBranch.length < 2) {
+            setFieldError(
+              'signup-branch-other',
+              'signup-branch-other-error',
+              'Enter your branch or stream (at least 2 characters).',
+            );
+            valid = false;
+          } else if (customBranch.includes('/')) {
+            setFieldError(
+              'signup-branch-other',
+              'signup-branch-other-error',
+              'Avoid using "/" in your branch or stream name.',
+            );
+            valid = false;
+          }
+        }
+        if (!year) {
+          setFieldError('signup-year', 'signup-year-error', 'Select your study year.');
           valid = false;
         }
         if (password.length < MIN_PASSWORD_LENGTH) {
@@ -630,6 +839,7 @@
             );
             resendBtnSignup.classList.remove('hidden');
             panelSignup.reset();
+            syncSignupOtherBranch(false);
             submitBtn.disabled = false;
             submitBtn.textContent = 'Create Account';
             return;
@@ -716,9 +926,9 @@
         }
       });
 
-      // Clear individual field errors as user types
-      document.querySelectorAll('.input').forEach((input) => {
-        input.addEventListener('input', () => {
+      // Clear individual field errors as user types or picks an option
+      document.querySelectorAll('.input, .select').forEach((input) => {
+        const clearField = () => {
           if (input.classList.contains('is-invalid')) {
             input.classList.remove('is-invalid');
             input.removeAttribute('aria-invalid');
@@ -728,7 +938,9 @@
               errEl.classList.remove('is-visible');
             }
           }
-        });
+        };
+        input.addEventListener('input', clearField);
+        input.addEventListener('change', clearField);
       });
 
       // Surface sign-out confirmation if redirected from app.html
