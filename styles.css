@@ -2392,3 +2392,140 @@ mark.search-hit {
   font-size: 0.9375rem;
   color: var(--text-muted);
 }
+
+/* Google OAuth Button & Divider */
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-muted);
+  font-size: 0.78125rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background-color: var(--border-subtle);
+}
+
+.btn-google {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+  justify-content: center;
+  gap: 10px;
+}
+
+.btn-google:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+}
+
+.btn-google:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.google-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+/* Incomplete Profile Reminder Banner (e.g. new Google OAuth users) */
+.profile-reminder-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--accent-ring);
+  background-color: var(--accent-soft);
+}
+
+.profile-reminder-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.profile-reminder-title {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.profile-reminder-desc {
+  margin-top: 2px;
+  font-size: 0.84375rem;
+  color: var(--text-secondary);
+}
+
+.profile-reminder-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Mandatory Onboarding Modal (Complete Your Profile) */
+.modal-backdrop.modal-backdrop-mandatory {
+  backdrop-filter: blur(4px);
+}
+
+.modal-dialog.modal-mandatory .modal-header {
+  justify-content: center;
+  text-align: center;
+  padding-top: 22px;
+  padding-bottom: 16px;
+}
+
+.modal-dialog.modal-mandatory .modal-title {
+  font-size: 1.25rem;
+}
+
+.onboarding-intro {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  text-align: center;
+  margin-top: -2px;
+  margin-bottom: 2px;
+}
+
+.modal-footer.modal-footer-onboarding {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 16px 22px 18px;
+}
+
+.onboarding-signout-btn {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.onboarding-signout-btn:hover:not(:disabled) {
+  color: var(--danger);
+  text-decoration: underline;
+}
+
+.onboarding-signout-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+

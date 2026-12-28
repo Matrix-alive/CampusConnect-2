@@ -705,7 +705,7 @@ export async function registerUser({
     throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
 
-  const redirectTo = `${window.location.origin}/app.html`;
+  const redirectTo = `${window.location.origin}/index.html`;
   const { data, error } = await client.auth.signUp({
     email: cleanEmail,
     password,
@@ -748,7 +748,7 @@ export async function resendVerificationEmail(email) {
     type: 'signup',
     email: cleanEmail,
     options: {
-      emailRedirectTo: `${window.location.origin}/app.html`,
+      emailRedirectTo: `${window.location.origin}/index.html`,
     },
   });
   if (error) {
@@ -788,6 +788,21 @@ export async function loginUser({ email, password }) {
     if (profileErr?.code) wrapped.code = profileErr.code;
     throw wrapped;
   }
+}
+
+export async function signInWithGoogle() {
+  const client = getSupabaseClient();
+  const { error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${window.location.origin}/app.html`,
+    },
+  });
+
+  if (error) {
+    throw friendlyAuthError(error, 'Could not connect to Google sign-in. Please try again.');
+  }
+  return true;
 }
 
 export async function requestPasswordReset(email) {

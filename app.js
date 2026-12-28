@@ -110,6 +110,7 @@ const state = {
   pendingAvatarFile: null,
   pendingAvatarPreviewUrl: '',
   pendingAvatarRemove: false,
+  profileBannerDismissed: false,
 };
 
 function getInitialViewFromHash() {
@@ -327,6 +328,13 @@ function isPostUnexpired(post, nowMs = Date.now()) {
   if (!post?.expiresAt) return true;
   const expiresMs = Date.parse(post.expiresAt);
   return Number.isNaN(expiresMs) || expiresMs > nowMs;
+}
+
+function isProfileComplete(profile) {
+  if (!profile) return false;
+  const fullName = String(profile.fullName ?? profile.name ?? '').trim();
+  const branchYear = String(profile.branchYear || '').trim();
+  return fullName.length >= 2 && branchYear.length > 0;
 }
 
 function renderNoticeCard(notice, highlightQuery = '') {
@@ -1312,33 +1320,49 @@ function closeModal(force = false) {
   }
 }
 
-function openModal({ title, bodyHtml, footerHtml, size = 'md', onMount }) {
+function openModal({
+  title,
+  bodyHtml,
+  footerHtml,
+  size = 'md',
+  dismissible = true,
+  dialogClass = '',
+  backdropClass = '',
+  footerClass = '',
+  onMount,
+}) {
   cleanupActivePreviewResources();
   lastFocusedBeforeModal = document.activeElement;
+  isModalCloseLocked = !dismissible;
   const sizeClass = size === 'sm' ? 'modal-sm' : size === 'lg' ? 'modal-lg' : '';
+  const closeBtnHtml = dismissible
+    ? `<button type="button" class="icon-btn icon-btn-plain" data-close-modal aria-label="Close dialog">
+         ${ICONS.close}
+       </button>`
+    : '';
   modalRoot.innerHTML = `
-    <div class="modal-backdrop" id="active-modal-backdrop" role="presentation">
-      <div class="modal-dialog ${sizeClass}" role="dialog" aria-modal="true" aria-labelledby="modal-dialog-title">
+    <div class="modal-backdrop ${backdropClass}" id="active-modal-backdrop" role="presentation">
+      <div class="modal-dialog ${sizeClass} ${dialogClass}" role="dialog" aria-modal="true" aria-labelledby="modal-dialog-title">
         <div class="modal-header">
           <h2 id="modal-dialog-title" class="modal-title">${escapeHTML(title)}</h2>
-          <button type="button" class="icon-btn icon-btn-plain" data-close-modal aria-label="Close dialog">
-            ${ICONS.close}
-          </button>
+          ${closeBtnHtml}
         </div>
         <div class="modal-body">${bodyHtml}</div>
-        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
+        ${footerHtml ? `<div class="modal-footer ${footerClass}">${footerHtml}</div>` : ''}
       </div>
     </div>
   `;
   document.body.style.overflow = 'hidden';
 
   const backdrop = document.getElementById('active-modal-backdrop');
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) closeModal();
-  });
-  modalRoot.querySelectorAll('[data-close-modal]').forEach((btn) => {
-    btn.addEventListener('click', () => closeModal());
-  });
+  if (dismissible) {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+    modalRoot.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal());
+    });
+  }
 
   if (typeof onMount === 'function') {
     onMount(modalRoot);
@@ -1346,6 +1370,265 @@ function openModal({ title, bodyHtml, footerHtml, size = 'md', onMount }) {
 
   const firstFocus = modalRoot.querySelector('input:not([readonly]), select, textarea, button.btn-danger, button.btn-primary');
   if (firstFocus) firstFocus.focus();
+}
+
+function openCompleteProfileModal() {
+  if (!state.session || isProfileComplete(state.session)) return;
+
+  // Avoid wiping in-progress input if the mandatory modal is already open.
+  const existingForm = document.getElementById('complete-profile-form');
+  if (existingForm) {
+    const firstEmpty = existingForm.querySelector('#onboard-name, #onboard-branch, #onboard-year');
+    firstEmpty?.focus();
+    return;
+  }
+
+  const s = state.session;
+  const parsedBranchYear = parseBranchYear(s.branchYear);
+  const initialName = String(s.fullName ?? s.name ?? '').trim();
+  let isSaving = false;
+
+  openModal({
+    title: 'Complete Your Profile',
+    size: 'sm',
+    dismissible: false,
+    backdropClass: 'modal-backdrop-mandatory',
+    dialogClass: 'modal-mandatory',
+    footerClass: 'modal-footer-onboarding',
+    bodyHtml: `
+      <form id="complete-profile-form" class="form-stack" novalidate>
+        <p class="onboarding-intro">
+          Please finish setting up your student details before using CampusConnect.
+        </p>
+
+        <div id="onboard-form-alert" class="form-alert" role="alert"></div>
+
+        <div class="field">
+          <label class="field-label" for="onboard-name">Full Name</label>
+          <input
+            id="onboard-name"
+            type="text"
+            class="input"
+            value="${escapeHTML(initialName)}"
+            placeholder="Enter your full name"
+            autocomplete="name"
+            required
+          />
+          <span id="onboard-name-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="onboard-branch">Branch / Department</label>
+          <select id="onboard-branch" class="select" required>
+            <option value="" disabled ${parsedBranchYear.branch ? '' : 'selected'}>Select branch / department</option>
+            ${BRANCH_OPTIONS.map(
+              (branch) =>
+                `<option value="${escapeHTML(branch)}" ${parsedBranchYear.branch === branch ? 'selected' : ''}>${escapeHTML(branch)}</option>`,
+            ).join('')}
+          </select>
+          <span id="onboard-branch-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div id="onboard-branch-other-group" class="field ${parsedBranchYear.branch === 'Other' ? '' : 'hidden'}">
+          <label class="field-label" for="onboard-branch-other">Specify Your Branch / Stream</label>
+          <input
+            id="onboard-branch-other"
+            type="text"
+            class="input"
+            maxlength="60"
+            value="${escapeHTML(parsedBranchYear.customBranch || '')}"
+            placeholder="e.g. Biotechnology, Chemical Engineering"
+            ${parsedBranchYear.branch === 'Other' ? 'required' : ''}
+          />
+          <span id="onboard-branch-other-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="onboard-year">B.Tech / Study Year</label>
+          <select id="onboard-year" class="select" required>
+            <option value="" disabled ${parsedBranchYear.year ? '' : 'selected'}>Select year</option>
+            ${YEAR_OPTIONS.map(
+              (year) =>
+                `<option value="${escapeHTML(year)}" ${parsedBranchYear.year === year ? 'selected' : ''}>${escapeHTML(year)}</option>`,
+            ).join('')}
+          </select>
+          <span id="onboard-year-error" class="field-error" role="alert"></span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="onboard-student-id">
+            <span>Student ID / School ID</span>
+            <span class="field-optional">Optional</span>
+          </label>
+          <input
+            id="onboard-student-id"
+            type="text"
+            class="input"
+            value="${escapeHTML(s.studentId || '')}"
+            placeholder="e.g. CS2026-014"
+          />
+          <span class="field-hint">Optional. Helps classmates identify your roll number or batch.</span>
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="submit" form="complete-profile-form" id="onboard-save-btn" class="btn btn-primary btn-block">
+        Save &amp; Continue
+      </button>
+      <button type="button" id="onboard-signout-btn" class="onboarding-signout-btn">
+        Sign Out
+      </button>
+    `,
+    onMount: (root) => {
+      const form = root.querySelector('#complete-profile-form');
+      const alertEl = root.querySelector('#onboard-form-alert');
+      const nameInput = root.querySelector('#onboard-name');
+      const branchSelect = root.querySelector('#onboard-branch');
+      const branchOtherGroup = root.querySelector('#onboard-branch-other-group');
+      const branchOtherInput = root.querySelector('#onboard-branch-other');
+      const yearSelect = root.querySelector('#onboard-year');
+      const studentIdInput = root.querySelector('#onboard-student-id');
+      const saveBtn = root.querySelector('#onboard-save-btn');
+      const signOutBtn = root.querySelector('#onboard-signout-btn');
+
+      const setAlert = (message) => {
+        if (!message) {
+          alertEl.textContent = '';
+          alertEl.classList.remove('is-visible');
+          return;
+        }
+        alertEl.textContent = message;
+        alertEl.classList.add('is-visible');
+      };
+
+      const setBusy = (busy) => {
+        isSaving = busy;
+        nameInput.disabled = busy;
+        branchSelect.disabled = busy;
+        branchOtherInput.disabled = busy;
+        yearSelect.disabled = busy;
+        studentIdInput.disabled = busy;
+        saveBtn.disabled = busy;
+        signOutBtn.disabled = busy;
+        saveBtn.textContent = busy ? 'Saving...' : 'Save & Continue';
+      };
+
+      branchSelect.addEventListener('change', () => {
+        const isOther = branchSelect.value === 'Other';
+        branchOtherGroup.classList.toggle('hidden', !isOther);
+        branchOtherInput.required = isOther;
+        if (!isOther) {
+          branchOtherInput.value = '';
+          branchOtherInput.classList.remove('is-invalid');
+          branchOtherInput.removeAttribute('aria-invalid');
+          const errEl = root.querySelector('#onboard-branch-other-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('is-visible');
+          }
+        } else {
+          branchOtherInput.focus();
+        }
+      });
+
+      form.querySelectorAll('.input, .select').forEach((input) => {
+        const clearInvalid = () => {
+          setAlert('');
+          if (input.classList.contains('is-invalid')) {
+            input.classList.remove('is-invalid');
+            input.removeAttribute('aria-invalid');
+            const errEl = root.querySelector(`#${input.id}-error`);
+            if (errEl) {
+              errEl.textContent = '';
+              errEl.classList.remove('is-visible');
+            }
+          }
+        };
+        input.addEventListener('input', clearInvalid);
+        input.addEventListener('change', clearInvalid);
+      });
+
+      signOutBtn.addEventListener('click', async () => {
+        if (isSaving) return;
+        signOutBtn.disabled = true;
+        saveBtn.disabled = true;
+        signOutBtn.textContent = 'Signing out...';
+        unsubscribeRealtime();
+        unsubscribeAuth();
+        try {
+          await logoutUser();
+        } catch {
+          // Redirect even if sign-out network request fails.
+        }
+        window.location.href = './index.html?signedOut=1';
+      });
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (isSaving) return;
+        clearModalErrors(form);
+        setAlert('');
+
+        const name = nameInput.value.trim();
+        const branch = branchSelect.value;
+        const customBranch = branchOtherInput.value.trim();
+        const year = yearSelect.value;
+        const studentId = studentIdInput.value.trim();
+        const branchYear = formatBranchYear(branch, year, customBranch);
+
+        let valid = true;
+        if (name.length < 2) {
+          setModalFieldError('onboard-name', 'onboard-name-error', 'Enter your full name (at least 2 characters).');
+          valid = false;
+        }
+        if (!branch) {
+          setModalFieldError('onboard-branch', 'onboard-branch-error', 'Select your branch or department.');
+          valid = false;
+        } else if (branch === 'Other') {
+          if (customBranch.length < 2) {
+            setModalFieldError(
+              'onboard-branch-other',
+              'onboard-branch-other-error',
+              'Enter your branch or stream (at least 2 characters).',
+            );
+            valid = false;
+          } else if (customBranch.includes('/')) {
+            setModalFieldError(
+              'onboard-branch-other',
+              'onboard-branch-other-error',
+              'Avoid using "/" in your branch or stream name.',
+            );
+            valid = false;
+          }
+        }
+        if (!year) {
+          setModalFieldError('onboard-year', 'onboard-year-error', 'Select your study year.');
+          valid = false;
+        }
+        if (!valid) return;
+
+        setBusy(true);
+        try {
+          const result = await updateUserProfile({
+            name,
+            email: state.session.email,
+            branchYear,
+            studentId,
+          });
+          state.session = result.user;
+          state.profileBannerDismissed = true;
+          closeModal(true);
+          render();
+          showToast('Profile completed! Welcome to CampusConnect.', 'success');
+        } catch (err) {
+          const message = err?.message || 'Could not save your profile. Please try again.';
+          setBusy(false);
+          setAlert(message);
+          showToast(message, 'error');
+        }
+      });
+    },
+  });
 }
 
 function openConfirmModal({ title, message, confirmLabel = 'Delete', onConfirm }) {
@@ -1512,6 +1795,10 @@ function clearModalErrors(form) {
 }
 
 function openPostNoticeModal() {
+  if (!isProfileComplete(state.session)) {
+    openCompleteProfileModal();
+    return;
+  }
   const categories = NOTICE_CATEGORIES.filter((c) => c !== 'All');
   const bounds = getExpirationBounds();
   let isSubmitting = false;
@@ -1655,6 +1942,10 @@ function openPostNoticeModal() {
 }
 
 function openPostPartnerModal() {
+  if (!isProfileComplete(state.session)) {
+    openCompleteProfileModal();
+    return;
+  }
   const bounds = getExpirationBounds();
   let isSubmitting = false;
 
@@ -1667,21 +1958,35 @@ function openPostPartnerModal() {
           <input id="partner-name" type="text" class="input" value="${escapeHTML(state.session.name)}" readonly />
         </div>
 
-        <div class="form-grid-2">
-          <div class="field">
-            <label class="field-label" for="partner-subject">Subject</label>
-            <select id="partner-subject" class="select" required>
-              <option value="" disabled selected>Select subject</option>
-              ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
-            </select>
-            <span id="partner-subject-error" class="field-error" role="alert"></span>
+        <div class="field">
+          <div class="form-grid-2">
+            <div class="field">
+              <label class="field-label" for="partner-subject">Subject</label>
+              <select id="partner-subject" class="select" required>
+                <option value="" disabled selected>Select subject</option>
+                ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
+              </select>
+              <span id="partner-subject-error" class="field-error" role="alert"></span>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="partner-mode">Preferred Mode</label>
+              <select id="partner-mode" class="select">
+                ${STUDY_MODES.map((m) => `<option value="${escapeHTML(m)}">${escapeHTML(m)}</option>`).join('')}
+              </select>
+            </div>
           </div>
 
-          <div class="field">
-            <label class="field-label" for="partner-mode">Preferred Mode</label>
-            <select id="partner-mode" class="select">
-              ${STUDY_MODES.map((m) => `<option value="${escapeHTML(m)}">${escapeHTML(m)}</option>`).join('')}
-            </select>
+          <div id="partner-subject-custom-wrap" class="field hidden" style="margin-top: 10px;">
+            <label class="field-label" for="partner-subject-custom">Custom Subject Name</label>
+            <input
+              id="partner-subject-custom"
+              type="text"
+              class="input"
+              maxlength="80"
+              placeholder="Enter subject name"
+            />
+            <span id="partner-subject-custom-error" class="field-error" role="alert"></span>
           </div>
         </div>
 
@@ -1735,15 +2040,62 @@ function openPostPartnerModal() {
     `,
     onMount: (root) => {
       const form = root.querySelector('#partner-modal-form');
+      const subjectSelect = root.querySelector('#partner-subject');
+      const customSubjectWrap = root.querySelector('#partner-subject-custom-wrap');
+      const customSubjectInput = root.querySelector('#partner-subject-custom');
       const submitBtn = root.querySelector('#partner-modal-submit');
       const cancelBtn = root.querySelector('#partner-modal-cancel');
+
+      const syncPartnerCustomSubject = (focusInput = false) => {
+        const isOther =
+          subjectSelect.value === 'General / Other' || subjectSelect.value === 'Other';
+        customSubjectWrap.classList.toggle('hidden', !isOther);
+        customSubjectInput.required = isOther;
+        if (!isOther) {
+          customSubjectInput.value = '';
+          customSubjectInput.classList.remove('is-invalid');
+          customSubjectInput.removeAttribute('aria-invalid');
+          const errEl = root.querySelector('#partner-subject-custom-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('is-visible');
+          }
+        } else if (focusInput) {
+          customSubjectInput.focus();
+        }
+      };
+
+      subjectSelect.addEventListener('change', () => {
+        subjectSelect.classList.remove('is-invalid');
+        subjectSelect.removeAttribute('aria-invalid');
+        const errEl = root.querySelector('#partner-subject-error');
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.remove('is-visible');
+        }
+        syncPartnerCustomSubject(true);
+      });
+
+      customSubjectInput.addEventListener('input', () => {
+        customSubjectInput.classList.remove('is-invalid');
+        customSubjectInput.removeAttribute('aria-invalid');
+        const errEl = root.querySelector('#partner-subject-custom-error');
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.remove('is-visible');
+        }
+      });
 
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (isSubmitting) return;
         clearModalErrors(form);
 
-        const subject = root.querySelector('#partner-subject').value.trim();
+        const selectedSubject = subjectSelect.value.trim();
+        const isOtherSubject =
+          selectedSubject === 'General / Other' || selectedSubject === 'Other';
+        const customSubject = customSubjectInput.value.trim();
+        const subject = isOtherSubject ? customSubject : selectedSubject;
         const mode = root.querySelector('#partner-mode').value;
         const topic = root.querySelector('#partner-topic').value.trim();
         const timeSlot = root.querySelector('#partner-timeslot').value.trim();
@@ -1752,8 +2104,15 @@ function openPostPartnerModal() {
         const note = root.querySelector('#partner-note').value.trim();
 
         let valid = true;
-        if (!subject) {
+        if (!selectedSubject) {
           setModalFieldError('partner-subject', 'partner-subject-error', 'Select a subject.');
+          valid = false;
+        } else if (isOtherSubject && customSubject.length < 2) {
+          setModalFieldError(
+            'partner-subject-custom',
+            'partner-subject-custom-error',
+            'Enter a subject name (at least 2 characters).',
+          );
           valid = false;
         }
         if (!topic) {
@@ -1944,6 +2303,10 @@ function openEditExpirationModal({ kind, item }) {
 }
 
 function openShareResourceModal() {
+  if (!isProfileComplete(state.session)) {
+    openCompleteProfileModal();
+    return;
+  }
   const types = RESOURCE_TYPES.filter((t) => t !== 'All');
   let sourceType = 'file';
   let selectedFile = null;
@@ -2003,21 +2366,35 @@ function openShareResourceModal() {
           <span id="resource-title-error" class="field-error" role="alert"></span>
         </div>
 
-        <div class="form-grid-2">
-          <div class="field">
-            <label class="field-label" for="resource-subject">Subject</label>
-            <select id="resource-subject" class="select" required>
-              <option value="" disabled selected>Select subject</option>
-              ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
-            </select>
-            <span id="resource-subject-error" class="field-error" role="alert"></span>
+        <div class="field">
+          <div class="form-grid-2">
+            <div class="field">
+              <label class="field-label" for="resource-subject">Subject</label>
+              <select id="resource-subject" class="select" required>
+                <option value="" disabled selected>Select subject</option>
+                ${SUBJECT_OPTIONS.map((subj) => `<option value="${escapeHTML(subj)}">${escapeHTML(subj)}</option>`).join('')}
+              </select>
+              <span id="resource-subject-error" class="field-error" role="alert"></span>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="resource-type">Resource Type</label>
+              <select id="resource-type" class="select">
+                ${types.map((t) => `<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`).join('')}
+              </select>
+            </div>
           </div>
 
-          <div class="field">
-            <label class="field-label" for="resource-type">Resource Type</label>
-            <select id="resource-type" class="select">
-              ${types.map((t) => `<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`).join('')}
-            </select>
+          <div id="resource-subject-custom-wrap" class="field hidden" style="margin-top: 10px;">
+            <label class="field-label" for="resource-subject-custom">Custom Subject Name</label>
+            <input
+              id="resource-subject-custom"
+              type="text"
+              class="input"
+              maxlength="80"
+              placeholder="Enter subject name"
+            />
+            <span id="resource-subject-custom-error" class="field-error" role="alert"></span>
           </div>
         </div>
 
@@ -2047,9 +2424,52 @@ function openShareResourceModal() {
       const selectedSize = root.querySelector('#file-selected-size');
       const removeFileBtn = root.querySelector('#file-remove-btn');
       const titleInput = root.querySelector('#resource-title');
+      const subjectSelect = root.querySelector('#resource-subject');
+      const customSubjectWrap = root.querySelector('#resource-subject-custom-wrap');
+      const customSubjectInput = root.querySelector('#resource-subject-custom');
       const typeSelect = root.querySelector('#resource-type');
       const submitBtn = root.querySelector('#resource-submit-btn');
       let isSubmitting = false;
+
+      const syncResourceCustomSubject = (focusInput = false) => {
+        const isOther =
+          subjectSelect.value === 'General / Other' || subjectSelect.value === 'Other';
+        customSubjectWrap.classList.toggle('hidden', !isOther);
+        customSubjectInput.required = isOther;
+        if (!isOther) {
+          customSubjectInput.value = '';
+          customSubjectInput.classList.remove('is-invalid');
+          customSubjectInput.removeAttribute('aria-invalid');
+          const errEl = root.querySelector('#resource-subject-custom-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('is-visible');
+          }
+        } else if (focusInput) {
+          customSubjectInput.focus();
+        }
+      };
+
+      subjectSelect.addEventListener('change', () => {
+        subjectSelect.classList.remove('is-invalid');
+        subjectSelect.removeAttribute('aria-invalid');
+        const errEl = root.querySelector('#resource-subject-error');
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.remove('is-visible');
+        }
+        syncResourceCustomSubject(true);
+      });
+
+      customSubjectInput.addEventListener('input', () => {
+        customSubjectInput.classList.remove('is-invalid');
+        customSubjectInput.removeAttribute('aria-invalid');
+        const errEl = root.querySelector('#resource-subject-custom-error');
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.remove('is-visible');
+        }
+      });
 
       function setUploadControlsDisabled(disabled) {
         submitBtn.disabled = disabled;
@@ -2152,7 +2572,11 @@ function openShareResourceModal() {
         dropzone.classList.remove('is-invalid');
 
         const title = titleInput.value.trim();
-        const subject = root.querySelector('#resource-subject').value.trim();
+        const selectedSubject = subjectSelect.value.trim();
+        const isOtherSubject =
+          selectedSubject === 'General / Other' || selectedSubject === 'Other';
+        const customSubject = customSubjectInput.value.trim();
+        const subject = isOtherSubject ? customSubject : selectedSubject;
         const type = typeSelect.value;
         const url = root.querySelector('#resource-url').value.trim();
         const description = root.querySelector('#resource-description').value.trim();
@@ -2182,8 +2606,15 @@ function openShareResourceModal() {
           setModalFieldError('resource-title', 'resource-title-error', 'Enter a resource title.');
           valid = false;
         }
-        if (!subject) {
+        if (!selectedSubject) {
           setModalFieldError('resource-subject', 'resource-subject-error', 'Select a subject.');
+          valid = false;
+        } else if (isOtherSubject && customSubject.length < 2) {
+          setModalFieldError(
+            'resource-subject-custom',
+            'resource-subject-custom-error',
+            'Enter a subject name (at least 2 characters).',
+          );
           valid = false;
         }
         if (!valid) return;
@@ -2801,6 +3232,19 @@ document.addEventListener('click', async (e) => {
     case 'go-resources':
       navigateTo('resources');
       break;
+    case 'complete-profile':
+      clearPendingAvatarState();
+      state.profileEditing = true;
+      state.activeView = 'profile';
+      state.lastNonSearchView = 'profile';
+      window.location.hash = 'profile';
+      render();
+      document.getElementById('profile-branch')?.focus();
+      break;
+    case 'dismiss-profile-banner':
+      state.profileBannerDismissed = true;
+      render();
+      break;
     case 'edit-profile':
       clearPendingAvatarState();
       state.profileEditing = true;
@@ -3089,6 +3533,10 @@ async function init() {
   state.partners = partners;
   state.resources = resources;
   render();
+
+  if (!isProfileComplete(state.session)) {
+    openCompleteProfileModal();
+  }
 
   // Monitor auth state (handles sign-out in another tab or expired session)
   unsubscribeAuth = onAuthStateChange((event, authSession) => {
