@@ -110,8 +110,8 @@ const state = {
   pendingAvatarFile: null,
   pendingAvatarPreviewUrl: '',
   pendingAvatarRemove: false,
-  profileBannerDismissed: false,
 };
+const pendingFavoriteToggles = new Set();
 
 function getInitialViewFromHash() {
   const hash = window.location.hash.replace(/^#/, '').toLowerCase();
@@ -392,7 +392,7 @@ function renderNoticeCard(notice, highlightQuery = '') {
   `;
 }
 
-function renderPartnerCard(partner) {
+function renderPartnerCard(partner, highlightQuery = '') {
   const isCreator = partner.creatorId === state.session.userId;
   const ownerActions = isCreator
     ? `<div class="item-card-actions">
@@ -427,11 +427,11 @@ function renderPartnerCard(partner) {
     <article class="item-card" data-partner-id="${escapeHTML(partner.id)}">
       <div class="item-card-top">
         <div class="item-card-heading">
-          <h3 class="item-card-title">${escapeHTML(partner.topic)}</h3>
+          <h3 class="item-card-title">${highlightText(partner.topic, highlightQuery)}</h3>
           <div class="meta-line" style="margin-top: 4px;">
-            <span class="meta-strong">${escapeHTML(partner.subject)}</span>
+            <span class="meta-strong">${highlightText(partner.subject, highlightQuery)}</span>
             <span class="meta-sep" aria-hidden="true">·</span>
-            <span>${escapeHTML(partner.mode)}</span>
+            <span>${highlightText(partner.mode, highlightQuery)}</span>
           </div>
         </div>
         ${ownerActions}
@@ -442,11 +442,11 @@ function renderPartnerCard(partner) {
       <div class="item-details-list">
         <div class="detail-item">
           <span class="detail-label">Student</span>
-          <span class="detail-value">${escapeHTML(partner.name)}</span>
+          <span class="detail-value">${highlightText(partner.name, highlightQuery)}</span>
         </div>
         <div class="detail-item">
           <span class="detail-label">Preferred Time</span>
-          <span class="detail-value tabular">${escapeHTML(partner.timeSlot)}</span>
+          <span class="detail-value tabular">${highlightText(partner.timeSlot, highlightQuery)}</span>
         </div>
         <div class="detail-item" style="grid-column: 1 / -1;">
           <span class="detail-label">Contact</span>
@@ -924,6 +924,15 @@ function renderSearchResultsView() {
       n.category.toLowerCase().includes(qLower)
   );
 
+  const matchingPartners = state.partners.filter(
+    (p) =>
+      (p.subject && p.subject.toLowerCase().includes(qLower)) ||
+      (p.topic && p.topic.toLowerCase().includes(qLower)) ||
+      (p.mode && p.mode.toLowerCase().includes(qLower)) ||
+      (p.timeSlot && p.timeSlot.toLowerCase().includes(qLower)) ||
+      (p.name && p.name.toLowerCase().includes(qLower))
+  );
+
   const matchingResources = state.resources.filter(
     (r) =>
       r.title.toLowerCase().includes(qLower) ||
@@ -932,14 +941,14 @@ function renderSearchResultsView() {
       (r.fileName && r.fileName.toLowerCase().includes(qLower))
   );
 
-  const totalMatches = matchingNotices.length + matchingResources.length;
+  const totalMatches = matchingNotices.length + matchingPartners.length + matchingResources.length;
 
   let bodyHtml;
   if (totalMatches === 0) {
     bodyHtml = renderEmptyState({
       icon: ICONS.search,
       title: `No results for "${query}"`,
-      description: 'Try a different keyword across notice titles, categories, subjects, or resource types.',
+      description: 'Try a different keyword across notices, study partner requests, or shared resources.',
       ctaLabel: 'Clear Search',
       ctaAction: 'clear-search',
     });
@@ -954,6 +963,16 @@ function renderSearchResultsView() {
          </div>`
       : '';
 
+    const partnersSection = matchingPartners.length
+      ? `<div>
+           <div class="search-group-header">
+             <h2 class="panel-title">Matching Study Partners</h2>
+             <span class="result-count">${matchingPartners.length}</span>
+           </div>
+           <div class="card-grid">${matchingPartners.map((p) => renderPartnerCard(p, query)).join('')}</div>
+         </div>`
+      : '';
+
     const resourcesSection = matchingResources.length
       ? `<div>
            <div class="search-group-header">
@@ -964,7 +983,7 @@ function renderSearchResultsView() {
          </div>`
       : '';
 
-    bodyHtml = `<div class="search-groups">${noticesSection}${resourcesSection}</div>`;
+    bodyHtml = `<div class="search-groups">${noticesSection}${partnersSection}${resourcesSection}</div>`;
   }
 
   return `
@@ -972,7 +991,7 @@ function renderSearchResultsView() {
       <div class="page-header">
         <div class="page-title-group">
           <h1 id="search-heading" class="page-title">Search results for "${escapeHTML(query)}"</h1>
-          <p class="page-subtitle tabular">${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} across notices and resources.</p>
+          <p class="page-subtitle tabular">${totalMatches} ${totalMatches === 1 ? 'match' : 'matches'} across notices, study partners, and resources.</p>
         </div>
         <div class="page-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-action="clear-search">Clear Search</button>
@@ -1035,8 +1054,18 @@ function renderProfileView() {
 
           <div class="field">
             <label class="field-label" for="profile-email">College Email</label>
-            <input id="profile-email" type="email" class="input" value="${escapeHTML(s.email)}" required />
-            <span id="profile-email-error" class="field-error" role="alert"></span>
+            <input
+              id="profile-email"
+              type="email"
+              class="input"
+              value="${escapeHTML(s.email)}"
+              ${s.isGoogleOnly ? 'readonly aria-readonly="true"' : 'required'}
+            />
+            ${
+              s.isGoogleOnly
+                ? '<span class="field-hint">Managed by your Google account.</span>'
+                : '<span id="profile-email-error" class="field-error" role="alert"></span>'
+            }
           </div>
         </div>
 
@@ -1616,7 +1645,6 @@ function openCompleteProfileModal() {
             studentId,
           });
           state.session = result.user;
-          state.profileBannerDismissed = true;
           closeModal(true);
           render();
           showToast('Profile completed! Welcome to CampusConnect.', 'success');
@@ -1632,24 +1660,40 @@ function openCompleteProfileModal() {
 }
 
 function openConfirmModal({ title, message, confirmLabel = 'Delete', onConfirm }) {
+  let isBusy = false;
+
   openModal({
     title,
     size: 'sm',
     bodyHtml: `<p style="color: var(--text-secondary); font-size: 0.9375rem;">${escapeHTML(message)}</p>`,
     footerHtml: `
-      <button type="button" class="btn btn-secondary btn-sm" data-close-modal>Cancel</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="confirm-modal-cancel" data-close-modal>Cancel</button>
       <button type="button" class="btn btn-danger btn-sm" id="confirm-modal-submit">${escapeHTML(confirmLabel)}</button>
     `,
     onMount: (root) => {
-      root.querySelector('#confirm-modal-submit').addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        btn.disabled = true;
+      const submitBtn = root.querySelector('#confirm-modal-submit');
+      const cancelBtn = root.querySelector('#confirm-modal-cancel');
+      const closeBtns = root.querySelectorAll('[data-close-modal]');
+
+      const setBusy = (busy) => {
+        isBusy = busy;
+        isModalCloseLocked = busy;
+        submitBtn.disabled = busy;
+        if (cancelBtn) cancelBtn.disabled = busy;
+        closeBtns.forEach((el) => {
+          el.disabled = busy;
+        });
+      };
+
+      submitBtn.addEventListener('click', async () => {
+        if (isBusy) return;
+        setBusy(true);
         try {
           await onConfirm();
-          closeModal();
+          closeModal(true);
         } catch (err) {
+          setBusy(false);
           showToast(err.message || 'Action failed.', 'error');
-          btn.disabled = false;
         }
       });
     },
@@ -1680,7 +1724,7 @@ function openDeleteAccountModal() {
         <input
           type="text"
           id="delete-account-confirm-input"
-          class="field-input"
+          class="input"
           placeholder="DELETE"
           autocomplete="off"
           autocapitalize="characters"
@@ -2633,7 +2677,6 @@ function openShareResourceModal() {
             file: selectedFile,
             description,
             authorName: state.session.name,
-            authorId: state.session.userId,
           });
           state.resources = await getResources();
           closeModal();
@@ -3076,7 +3119,9 @@ function bindViewForms() {
       }
 
       const name = document.getElementById('profile-name').value.trim();
-      const email = document.getElementById('profile-email').value.trim();
+      const email = state.session.isGoogleOnly
+        ? state.session.email
+        : document.getElementById('profile-email').value.trim();
       const branch = document.getElementById('profile-branch').value;
       const customBranch = (document.getElementById('profile-branch-other')?.value || '').trim();
       const year = document.getElementById('profile-year').value;
@@ -3088,7 +3133,7 @@ function bindViewForms() {
         setModalFieldError('profile-name', 'profile-name-error', 'Enter your full name.');
         valid = false;
       }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!state.session.isGoogleOnly && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         setModalFieldError('profile-email', 'profile-email-error', 'Enter a valid email address.');
         valid = false;
       }
@@ -3232,19 +3277,6 @@ document.addEventListener('click', async (e) => {
     case 'go-resources':
       navigateTo('resources');
       break;
-    case 'complete-profile':
-      clearPendingAvatarState();
-      state.profileEditing = true;
-      state.activeView = 'profile';
-      state.lastNonSearchView = 'profile';
-      window.location.hash = 'profile';
-      render();
-      document.getElementById('profile-branch')?.focus();
-      break;
-    case 'dismiss-profile-banner':
-      state.profileBannerDismissed = true;
-      render();
-      break;
     case 'edit-profile':
       clearPendingAvatarState();
       state.profileEditing = true;
@@ -3333,6 +3365,10 @@ document.addEventListener('click', async (e) => {
       await downloadResourceFile(id, actionBtn);
       break;
     case 'toggle-favorite': {
+      if (!id || pendingFavoriteToggles.has(id)) break;
+      pendingFavoriteToggles.add(id);
+      actionBtn.disabled = true;
+      actionBtn.setAttribute('aria-busy', 'true');
       try {
         const updated = await toggleFavorite(id);
         state.resources = await getResources();
@@ -3345,6 +3381,12 @@ document.addEventListener('click', async (e) => {
         }
       } catch (err) {
         showToast(err.message || 'Could not update favourite.', 'error');
+      } finally {
+        pendingFavoriteToggles.delete(id);
+        if (actionBtn.isConnected) {
+          actionBtn.disabled = false;
+          actionBtn.removeAttribute('aria-busy');
+        }
       }
       break;
     }

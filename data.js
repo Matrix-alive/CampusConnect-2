@@ -382,10 +382,14 @@ function createNetworkError(context = 'database') {
   return err;
 }
 
+const EXISTING_ACCOUNT_MESSAGE =
+  'An account with this email already exists. Try signing in, using Continue with Google, or resetting your password.';
+
 function friendlyAuthError(error, fallback) {
   if (isNetworkFetchError(error)) {
     return createNetworkError('authentication');
   }
+  const code = String(error?.code || '').toLowerCase();
   const msg = String(error?.message || '').toLowerCase();
   if (msg.includes('invalid login credentials')) {
     return new Error('Incorrect email or password. Please try again.');
@@ -397,8 +401,14 @@ function friendlyAuthError(error, fallback) {
     err.code = 'EMAIL_NOT_CONFIRMED';
     return err;
   }
-  if (msg.includes('already registered') || msg.includes('already been registered')) {
-    return new Error('An account with this email already exists. Please sign in instead.');
+  if (
+    code === 'user_already_exists' ||
+    msg.includes('already registered') ||
+    msg.includes('already been registered')
+  ) {
+    const err = new Error(EXISTING_ACCOUNT_MESSAGE);
+    err.code = 'USER_ALREADY_EXISTS';
+    return err;
   }
   if (
     msg.includes('password should be at least') ||
@@ -497,10 +507,6 @@ export function resolveInitialTheme() {
   return 'light';
 }
 
-export function getTheme() {
-  return resolveInitialTheme();
-}
-
 export function applyTheme(theme) {
   const normalized = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', normalized);
@@ -563,6 +569,16 @@ async function resolveSignedAvatarUrl(avatarPath) {
 async function mapProfileToSession(profileRow, authUser) {
   const avatarPath = profileRow?.avatar_path || '';
   const avatarUrl = avatarPath ? await resolveSignedAvatarUrl(avatarPath) : '';
+  const identities = Array.isArray(authUser?.identities) ? authUser.identities : [];
+  const provider = String(authUser?.app_metadata?.provider || '').toLowerCase();
+  const hasEmailIdentity = identities.some(
+    (identity) => String(identity?.provider || '').toLowerCase() === 'email',
+  );
+  const hasOnlyGoogleIdentity =
+    identities.length > 0 &&
+    identities.every((identity) => String(identity?.provider || '').toLowerCase() === 'google');
+  const isGoogleOnly = hasOnlyGoogleIdentity || (provider === 'google' && !hasEmailIdentity);
+
   return {
     userId: authUser.id,
     name:
@@ -576,6 +592,7 @@ async function mapProfileToSession(profileRow, authUser) {
     avatarPath,
     avatarUrl,
     role: profileRow?.role || 'student',
+    isGoogleOnly,
   };
 }
 
@@ -721,6 +738,18 @@ export async function registerUser({
 
   if (error) {
     throw friendlyAuthError(error, 'Could not create your account.');
+  }
+
+  // Supabase returns a user with empty identities instead of an error when email confirmation
+  // is enabled and the email already belongs to an existing account.
+  if (
+    data?.user &&
+    Array.isArray(data.user.identities) &&
+    data.user.identities.length === 0
+  ) {
+    const err = new Error(EXISTING_ACCOUNT_MESSAGE);
+    err.code = 'USER_ALREADY_EXISTS';
+    throw err;
   }
 
   if (!data?.session || !data?.user) {

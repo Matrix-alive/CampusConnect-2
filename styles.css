@@ -1671,7 +1671,8 @@ mark.search-hit {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 14px 22px;
   border-top: 1px solid var(--border-subtle);
   background-color: var(--bg-canvas);
@@ -1880,14 +1881,6 @@ mark.search-hit {
 .resource-action-btn svg {
   width: 15px;
   height: 15px;
-}
-
-.preview-frame {
-  width: 100%;
-  height: min(68dvh, 620px);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background-color: var(--bg-canvas);
 }
 
 .preview-image-wrap {
@@ -2239,6 +2232,59 @@ mark.search-hit {
   }
 }
 
+@media (max-width: 420px) {
+  .app-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .header-right {
+    gap: 4px;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .brand-mark svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .logout-btn {
+    width: 32px;
+    min-height: 32px;
+  }
+
+  .user-avatar {
+    width: 28px;
+    height: 28px;
+  }
+
+  .header-search .input {
+    padding-left: 30px;
+    padding-right: 26px;
+    font-size: 0.8125rem;
+  }
+
+  .header-search-icon {
+    left: 9px;
+    width: 14px;
+    height: 14px;
+  }
+
+  .modal-footer {
+    padding: 12px 16px;
+  }
+}
+
 @media (max-width: 400px) {
   .item-details-list {
     grid-template-columns: 1fr;
@@ -2435,44 +2481,6 @@ mark.search-hit {
   width: 18px;
   height: 18px;
   flex-shrink: 0;
-}
-
-/* Incomplete Profile Reminder Banner (e.g. new Google OAuth users) */
-.profile-reminder-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  margin-bottom: 18px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--accent-ring);
-  background-color: var(--accent-soft);
-}
-
-.profile-reminder-copy {
-  min-width: 0;
-  flex: 1;
-}
-
-.profile-reminder-title {
-  font-size: 0.9375rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.profile-reminder-desc {
-  margin-top: 2px;
-  font-size: 0.84375rem;
-  color: var(--text-secondary);
-}
-
-.profile-reminder-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 /* Mandatory Onboarding Modal (Complete Your Profile) */
