@@ -702,6 +702,36 @@ export async function loadCurrentSession() {
   return mapProfileToSession(profile, activeUser);
 }
 
+const ALLOWED_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'yahoo.com',
+  'icloud.com',
+  'me.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+const ALLOWED_ACADEMIC_SUFFIXES = ['.edu', '.edu.in', '.ac.in'];
+
+function isAllowedEmailDomain(email) {
+  const atIndex = email.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex !== email.indexOf('@') || atIndex === email.length - 1) {
+    return false;
+  }
+  const domain = email.slice(atIndex + 1).toLowerCase();
+  if (!domain || domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) {
+    return false;
+  }
+  if (ALLOWED_EMAIL_DOMAINS.has(domain)) return true;
+  return ALLOWED_ACADEMIC_SUFFIXES.some(
+    (suffix) => domain.length > suffix.length && domain.endsWith(suffix),
+  );
+}
+
 export async function registerUser({
   name,
   email,
@@ -717,6 +747,13 @@ export async function registerUser({
 
   if (!cleanName || !cleanEmail || !cleanBranchYear || !password) {
     throw new Error('Please fill in all required account fields.');
+  }
+  if (!isAllowedEmailDomain(cleanEmail)) {
+    const err = new Error(
+      'Temporary or unsupported email addresses are not allowed. Please use your college email or a standard email provider (like Gmail or Outlook).',
+    );
+    err.code = 'EMAIL_DOMAIN_NOT_ALLOWED';
+    throw err;
   }
   if (String(password).length < MIN_PASSWORD_LENGTH) {
     throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
