@@ -62,6 +62,7 @@ const NOTICE_CATEGORIES = ['All', 'Exam', 'Deadline', 'Event', 'Lab', 'General']
 const RESOURCE_TYPES = ['All', 'PDF', 'Notes', 'Video', 'Link', 'Code'];
 const STUDY_MODES = ['Online', 'Library', 'Campus', 'Group'];
 const VALID_VIEWS = new Set(['dashboard', 'notices', 'partners', 'resources', 'favourites', 'profile']);
+const ITEMS_PER_PAGE = 6;
 
 const ICONS = {
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
@@ -110,6 +111,12 @@ const state = {
   pendingAvatarFile: null,
   pendingAvatarPreviewUrl: '',
   pendingAvatarRemove: false,
+  pages: {
+    notices: 1,
+    partners: 1,
+    resources: 1,
+  },
+  expandedDescriptions: new Set(),
 };
 const pendingFavoriteToggles = new Set();
 
@@ -337,6 +344,122 @@ function isProfileComplete(profile) {
   return fullName.length >= 2 && branchYear.length > 0;
 }
 
+function renderCollapsibleBody(text, key, highlightQuery = '') {
+  if (!text) return '';
+  const isExpanded = state.expandedDescriptions.has(key);
+  const safeContent = highlightQuery
+    ? highlightText(text, highlightQuery)
+    : escapeHTML(text);
+  return `
+    <div class="item-desc-wrap" data-desc-key="${escapeHTML(key)}">
+      <p class="item-card-body ${isExpanded ? 'is-expanded' : 'is-clamped'}">${safeContent}</p>
+      <button
+        type="button"
+        class="desc-toggle-btn ${isExpanded ? '' : 'hidden'}"
+        data-action="toggle-description"
+        data-desc-key="${escapeHTML(key)}"
+        aria-expanded="${isExpanded}"
+      >${isExpanded ? 'Show less' : 'Read more'}</button>
+    </div>
+  `;
+}
+
+function syncCollapsibleDescriptions() {
+  const wraps = mainContent.querySelectorAll('.item-desc-wrap');
+  wraps.forEach((wrap) => {
+    const key = wrap.dataset.descKey || '';
+    const body = wrap.querySelector('.item-card-body');
+    const btn = wrap.querySelector('.desc-toggle-btn');
+    if (!body || !btn) return;
+    if (state.expandedDescriptions.has(key)) {
+      body.classList.remove('is-clamped');
+      body.classList.add('is-expanded');
+      btn.classList.remove('hidden');
+      btn.textContent = 'Show less';
+      btn.setAttribute('aria-expanded', 'true');
+    } else {
+      body.classList.add('is-clamped');
+      body.classList.remove('is-expanded');
+      const isOverflowing = body.scrollHeight > body.clientHeight + 1;
+      btn.classList.toggle('hidden', !isOverflowing);
+      btn.textContent = 'Read more';
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+function paginateItems(items, listKey) {
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / ITEMS_PER_PAGE));
+  const currentPage = Math.min(Math.max(1, state.pages[listKey] || 1), totalPages);
+  state.pages[listKey] = currentPage;
+  const start = (currentPage - 1) * ITEMS_PER_PAGE;
+  return {
+    items: items.slice(start, start + ITEMS_PER_PAGE),
+    currentPage,
+    totalPages,
+    total,
+  };
+}
+
+function buildPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 5) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const windowStart = Math.max(2, currentPage - 1);
+  const windowEnd = Math.min(totalPages - 1, currentPage + 1);
+  if (windowStart > 2) pages.push('…');
+  for (let p = windowStart; p <= windowEnd; p += 1) {
+    pages.push(p);
+  }
+  if (windowEnd < totalPages - 1) pages.push('…');
+  pages.push(totalPages);
+  return pages;
+}
+
+function renderPagination(listKey, currentPage, totalPages) {
+  if (totalPages <= 1) return '';
+  const safeListKey = escapeHTML(listKey);
+  const pageButtons = buildPageNumbers(currentPage, totalPages)
+    .map((entry) => {
+      if (entry === '…') {
+        return `<span class="pagination-ellipsis" aria-hidden="true">&hellip;</span>`;
+      }
+      const isCurrent = entry === currentPage;
+      return `<button
+        type="button"
+        class="pagination-page-btn tabular${isCurrent ? ' is-active' : ''}"
+        data-page-list="${safeListKey}"
+        data-page="${entry}"
+        aria-label="Page ${entry}"
+        ${isCurrent ? 'aria-current="page"' : ''}
+      >${entry}</button>`;
+    })
+    .join('');
+
+  return `
+    <nav class="pagination-bar" aria-label="Pagination">
+      <button
+        type="button"
+        class="pagination-btn"
+        data-page-list="${safeListKey}"
+        data-page="${currentPage - 1}"
+        ${currentPage <= 1 ? 'disabled' : ''}
+      >Previous</button>
+      <div class="pagination-pages">${pageButtons}</div>
+      <span class="pagination-summary tabular" aria-live="polite">Page ${currentPage} of ${totalPages}</span>
+      <button
+        type="button"
+        class="pagination-btn"
+        data-page-list="${safeListKey}"
+        data-page="${currentPage + 1}"
+        ${currentPage >= totalPages ? 'disabled' : ''}
+      >Next</button>
+    </nav>
+  `;
+}
+
 function renderNoticeCard(notice, highlightQuery = '') {
   const deadlineMeta = notice.dueDate
     ? `<span class="meta-sep" aria-hidden="true">·</span><span class="meta-warning tabular">Due ${escapeHTML(formatShortDate(notice.dueDate))}</span>`
@@ -384,7 +507,7 @@ function renderNoticeCard(notice, highlightQuery = '') {
         </div>
         ${ownerActions}
       </div>
-      <p class="item-card-body">${highlightText(notice.description, highlightQuery)}</p>
+      ${renderCollapsibleBody(notice.description, `notice:${notice.id}`, highlightQuery)}
       <div class="item-card-footer">
         <span class="meta-line">Posted by <strong>${escapeHTML(notice.authorName || 'Student')}</strong>${expiryMeta}</span>
       </div>
@@ -419,9 +542,7 @@ function renderPartnerCard(partner, highlightQuery = '') {
     ? `<span class="meta-sep" aria-hidden="true">·</span><span class="meta-expiry tabular">Expires ${escapeHTML(formatDateTime(partner.expiresAt))}</span>`
     : '';
 
-  const noteHtml = partner.note
-    ? `<p class="item-card-body">${escapeHTML(partner.note)}</p>`
-    : '';
+  const noteHtml = renderCollapsibleBody(partner.note, `partner:${partner.id}`);
 
   return `
     <article class="item-card" data-partner-id="${escapeHTML(partner.id)}">
@@ -473,9 +594,7 @@ function renderPartnerCard(partner, highlightQuery = '') {
 function renderResourceCard(resource, highlightQuery = '') {
   const isFile = resource.sourceType === 'file' || Boolean(resource.fileId);
   const safeUrl = !isFile && isValidHttpUrl(resource.url) ? resource.url : '#';
-  const descHtml = resource.description
-    ? `<p class="item-card-body">${escapeHTML(resource.description)}</p>`
-    : '';
+  const descHtml = renderCollapsibleBody(resource.description, `resource:${resource.id}`);
   const isFav = Boolean(resource.isFavorite);
   const sizeMeta = isFile && resource.fileSize
     ? `<span class="meta-sep" aria-hidden="true">·</span><span class="tabular">${escapeHTML(formatFileSize(resource.fileSize))}</span>`
@@ -691,7 +810,11 @@ function renderNoticesView() {
       ctaAction: 'reset-notice-filter',
     });
   } else {
-    contentHtml = `<div class="card-stack">${filtered.map((n) => renderNoticeCard(n)).join('')}</div>`;
+    const page = paginateItems(filtered, 'notices');
+    contentHtml = `
+      <div class="card-stack">${page.items.map((n) => renderNoticeCard(n)).join('')}</div>
+      ${renderPagination('notices', page.currentPage, page.totalPages)}
+    `;
   }
 
   return `
@@ -736,6 +859,7 @@ function renderPartnersView() {
   const subjects = buildSubjectFilterOptions(state.partners);
   if (state.filters.partnerSubject !== 'All' && !subjects.includes(state.filters.partnerSubject)) {
     state.filters.partnerSubject = 'All';
+    state.pages.partners = 1;
   }
   const activeSubject = state.filters.partnerSubject;
   const filtered =
@@ -768,7 +892,11 @@ function renderPartnersView() {
       ctaAction: 'reset-partner-filter',
     });
   } else {
-    contentHtml = `<div class="card-grid">${filtered.map((p) => renderPartnerCard(p)).join('')}</div>`;
+    const page = paginateItems(filtered, 'partners');
+    contentHtml = `
+      <div class="card-grid">${page.items.map((p) => renderPartnerCard(p)).join('')}</div>
+      ${renderPagination('partners', page.currentPage, page.totalPages)}
+    `;
   }
 
   return `
@@ -804,6 +932,7 @@ function renderResourcesView() {
   const subjects = buildSubjectFilterOptions(state.resources);
   if (state.filters.resourceSubject !== 'All' && !subjects.includes(state.filters.resourceSubject)) {
     state.filters.resourceSubject = 'All';
+    state.pages.resources = 1;
   }
 
   const activeSubject = state.filters.resourceSubject;
@@ -851,7 +980,11 @@ function renderResourcesView() {
       ctaAction: 'reset-resource-filter',
     });
   } else {
-    contentHtml = `<div class="card-grid">${filtered.map((r) => renderResourceCard(r)).join('')}</div>`;
+    const page = paginateItems(filtered, 'resources');
+    contentHtml = `
+      <div class="card-grid">${page.items.map((r) => renderResourceCard(r)).join('')}</div>
+      ${renderPagination('resources', page.currentPage, page.totalPages)}
+    `;
   }
 
   return `
@@ -1266,6 +1399,7 @@ function render() {
   }
 
   mainContent.innerHTML = html;
+  syncCollapsibleDescriptions();
   bindViewForms();
 }
 
@@ -1966,6 +2100,7 @@ function openPostNoticeModal() {
             expiresAt: expiresAtIso,
           });
           state.notices = await getNotices();
+          state.pages.notices = 1;
           closeModal();
           render();
           showToast('Notice posted successfully.', 'success');
@@ -2209,6 +2344,7 @@ function openPostPartnerModal() {
             expiresAt: expiresAtIso,
           });
           state.partners = await getPartners();
+          state.pages.partners = 1;
           closeModal();
           render();
           showToast('Study request posted.', 'success');
@@ -2679,6 +2815,7 @@ function openShareResourceModal() {
             authorName: state.session.name,
           });
           state.resources = await getResources();
+          state.pages.resources = 1;
           closeModal();
           render();
           showToast(
@@ -3205,6 +3342,7 @@ function bindViewForms() {
   if (partnerSubjectSelect) {
     partnerSubjectSelect.addEventListener('change', (e) => {
       state.filters.partnerSubject = e.target.value;
+      state.pages.partners = 1;
       render();
     });
   }
@@ -3213,6 +3351,7 @@ function bindViewForms() {
   if (resourceSubjectSelect) {
     resourceSubjectSelect.addEventListener('change', (e) => {
       state.filters.resourceSubject = e.target.value;
+      state.pages.resources = 1;
       render();
     });
   }
@@ -3245,6 +3384,7 @@ document.addEventListener('click', async (e) => {
   const noticeFilterBtn = e.target.closest('[data-filter-notice]');
   if (noticeFilterBtn) {
     state.filters.noticeCategory = noticeFilterBtn.dataset.filterNotice;
+    state.pages.notices = 1;
     render();
     return;
   }
@@ -3253,7 +3393,27 @@ document.addEventListener('click', async (e) => {
   const resourceTypeBtn = e.target.closest('[data-filter-resource-type]');
   if (resourceTypeBtn) {
     state.filters.resourceType = resourceTypeBtn.dataset.filterResourceType;
+    state.pages.resources = 1;
     render();
+    return;
+  }
+
+  // Pagination controls
+  const pageBtn = e.target.closest('[data-page-list]');
+  if (pageBtn) {
+    if (pageBtn.disabled) return;
+    const listKey = pageBtn.dataset.pageList;
+    const targetPage = Number(pageBtn.dataset.page);
+    if (
+      Object.prototype.hasOwnProperty.call(state.pages, listKey) &&
+      Number.isInteger(targetPage) &&
+      targetPage >= 1 &&
+      targetPage !== state.pages[listKey]
+    ) {
+      state.pages[listKey] = targetPage;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
     return;
   }
 
@@ -3296,17 +3456,37 @@ document.addEventListener('click', async (e) => {
     case 'clear-search':
       clearSearch();
       break;
+    case 'toggle-description': {
+      const descKey = actionBtn.dataset.descKey;
+      const wrap = actionBtn.closest('.item-desc-wrap');
+      const body = wrap?.querySelector('.item-card-body');
+      if (!descKey || !body) break;
+      const willExpand = !state.expandedDescriptions.has(descKey);
+      if (willExpand) {
+        state.expandedDescriptions.add(descKey);
+      } else {
+        state.expandedDescriptions.delete(descKey);
+      }
+      body.classList.toggle('is-clamped', !willExpand);
+      body.classList.toggle('is-expanded', willExpand);
+      actionBtn.textContent = willExpand ? 'Show less' : 'Read more';
+      actionBtn.setAttribute('aria-expanded', String(willExpand));
+      break;
+    }
     case 'reset-notice-filter':
       state.filters.noticeCategory = 'All';
+      state.pages.notices = 1;
       render();
       break;
     case 'reset-partner-filter':
       state.filters.partnerSubject = 'All';
+      state.pages.partners = 1;
       render();
       break;
     case 'reset-resource-filter':
       state.filters.resourceSubject = 'All';
       state.filters.resourceType = 'All';
+      state.pages.resources = 1;
       render();
       break;
     case 'edit-notice-expiration': {
@@ -3422,6 +3602,8 @@ document.addEventListener('click', async (e) => {
             resourceSubject: 'All',
             resourceType: 'All',
           };
+          state.pages = { notices: 1, partners: 1, resources: 1 };
+          state.expandedDescriptions.clear();
           render();
           if (result?.storageCleanupFailed) {
             showToast(
@@ -3473,6 +3655,7 @@ logoutBtn.addEventListener('click', async () => {
 globalSearchInput.addEventListener('input', () => {
   const val = globalSearchInput.value;
   state.searchQuery = val;
+  state.pages = { notices: 1, partners: 1, resources: 1 };
   globalSearchClear.classList.toggle('hidden', !val.length);
 
   if (val.trim()) {
@@ -3503,6 +3686,13 @@ window.addEventListener('hashchange', () => {
     state.lastNonSearchView = next;
     render();
   }
+});
+
+// Keep "Read more" visibility accurate across viewport/orientation changes
+let resizeSyncTimer = null;
+window.addEventListener('resize', () => {
+  window.clearTimeout(resizeSyncTimer);
+  resizeSyncTimer = window.setTimeout(syncCollapsibleDescriptions, 120);
 });
 
 // Escape closes open modal

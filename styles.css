@@ -2537,3 +2537,163 @@ mark.search-hit {
   cursor: not-allowed;
 }
 
+/* --------------------------------------------------------------------------
+ * Collapsible Card Descriptions ("Read more" / "Show less")
+ * -------------------------------------------------------------------------- */
+.item-desc-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.item-card-body.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  width: 100%;
+}
+
+.item-card-body.is-expanded {
+  display: block;
+  width: 100%;
+}
+
+.desc-toggle-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.desc-toggle-btn:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.desc-toggle-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* --------------------------------------------------------------------------
+ * Client-Side Pagination Bar
+ * -------------------------------------------------------------------------- */
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.pagination-btn,
+.pagination-page-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.84375rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.pagination-page-btn {
+  min-width: 36px;
+  padding: 0 8px;
+}
+
+.pagination-btn:hover:not(:disabled),
+.pagination-page-btn:hover:not(.is-active) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.pagination-page-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-inverse);
+}
+
+.pagination-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pagination-btn:focus-visible,
+.pagination-page-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.pagination-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  user-select: none;
+}
+
+.pagination-summary {
+  display: none;
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .pagination-bar {
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .pagination-pages {
+    display: none;
+  }
+
+  .pagination-summary {
+    display: inline-block;
+  }
+
+  .pagination-btn {
+    padding: 0 11px;
+    font-size: 0.8125rem;
+  }
+}
+
+
