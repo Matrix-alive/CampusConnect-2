@@ -63,6 +63,13 @@ const RESOURCE_TYPES = ['All', 'PDF', 'Notes', 'Video', 'Link', 'Code'];
 const STUDY_MODES = ['Online', 'Library', 'Campus', 'Group'];
 const VALID_VIEWS = new Set(['dashboard', 'notices', 'partners', 'resources', 'favourites', 'profile']);
 const ITEMS_PER_PAGE = 6;
+const PENDING_SHARE_KEY = 'cc_pending_share';
+const SHARE_TYPE_META = Object.freeze({
+  notice: { view: 'notices', listKey: 'notices', attr: 'data-notice-id' },
+  partner: { view: 'partners', listKey: 'partners', attr: 'data-partner-id' },
+  resource: { view: 'resources', listKey: 'resources', attr: 'data-resource-id' },
+});
+const SAFE_SHARE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const ICONS = {
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
@@ -86,6 +93,7 @@ const ICONS = {
   eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
   file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>`,
   edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+  share: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>`,
 };
 
 /* --------------------------------------------------------------------------
@@ -217,6 +225,198 @@ async function copyToClipboard(text) {
   const ok = document.execCommand('copy');
   textarea.remove();
   if (!ok) throw new Error('Copy failed');
+}
+
+/* --------------------------------------------------------------------------
+ * Deep-Link Sharing Helpers
+ * -------------------------------------------------------------------------- */
+function sanitizeShareTarget(rawType, rawId) {
+  const type = String(rawType || '').trim().toLowerCase();
+  const id = String(rawId || '').trim();
+  if (!Object.prototype.hasOwnProperty.call(SHARE_TYPE_META, type)) return null;
+  if (!SAFE_SHARE_ID_RE.test(id)) return null;
+  return { type, id };
+}
+
+function getShareTargetFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return sanitizeShareTarget(params.get('type'), params.get('id'));
+  } catch {
+    return null;
+  }
+}
+
+function savePendingShare(target) {
+  const safe = sanitizeShareTarget(target?.type, target?.id);
+  if (!safe) return;
+  try {
+    sessionStorage.setItem(PENDING_SHARE_KEY, JSON.stringify(safe));
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function loadPendingShare() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_SHARE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return sanitizeShareTarget(parsed?.type, parsed?.id);
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingShare() {
+  try {
+    sessionStorage.removeItem(PENDING_SHARE_KEY);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function consumePendingShare() {
+  const target = loadPendingShare();
+  clearPendingShare();
+  return target;
+}
+
+function scrubShareQueryParams() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('type') || url.searchParams.has('id')) {
+      url.searchParams.delete('type');
+      url.searchParams.delete('id');
+      window.history.replaceState(
+        {},
+        document.title,
+        `${url.pathname}${url.search}${url.hash}`,
+      );
+    }
+  } catch {
+    // Ignore URL history errors.
+  }
+}
+
+function getShareDetails(shareType, itemId) {
+  const safeTarget = sanitizeShareTarget(shareType, itemId);
+  if (!safeTarget) return null;
+
+  let item = null;
+  let title = 'CampusConnect';
+  let text = 'Check this out on CampusConnect';
+
+  if (safeTarget.type === 'notice') {
+    item = state.notices.find((n) => String(n.id) === safeTarget.id);
+    if (item) {
+      title = `${item.title} — CampusConnect Notice`;
+      text = `Notice: ${item.title}`;
+    }
+  } else if (safeTarget.type === 'partner') {
+    item = state.partners.find((p) => String(p.id) === safeTarget.id);
+    if (item) {
+      title = `${item.topic} — Study Partner Request`;
+      text = `Study partner (${item.subject}): ${item.topic}`;
+    }
+  } else if (safeTarget.type === 'resource') {
+    item = state.resources.find((r) => String(r.id) === safeTarget.id);
+    if (item) {
+      title = `${item.title} — CampusConnect Resource`;
+      text = `Resource (${item.subject}): ${item.title}`;
+    }
+  }
+
+  if (!item) return null;
+
+  const url = `${window.location.origin}/app.html?type=${encodeURIComponent(safeTarget.type)}&id=${encodeURIComponent(safeTarget.id)}`;
+  return { title, text, url };
+}
+
+function renderShareButton(shareType, itemId) {
+  return `
+    <button
+      type="button"
+      class="card-share-btn"
+      data-action="share-item"
+      data-share-type="${escapeHTML(shareType)}"
+      data-id="${escapeHTML(itemId)}"
+      aria-label="Share link"
+      title="Share link"
+    >
+      ${ICONS.share}
+      <span>Share</span>
+    </button>
+  `;
+}
+
+function navigateToSharedItem(rawTarget) {
+  const target = sanitizeShareTarget(rawTarget?.type, rawTarget?.id);
+  if (!target) {
+    render();
+    return false;
+  }
+
+  const meta = SHARE_TYPE_META[target.type];
+  const items =
+    target.type === 'notice'
+      ? state.notices
+      : target.type === 'partner'
+        ? state.partners
+        : state.resources;
+  const itemIndex = items.findIndex((entry) => String(entry.id) === target.id);
+
+  if (itemIndex === -1) {
+    scrubShareQueryParams();
+    render();
+    showToast('This shared item is no longer available.', 'info');
+    return false;
+  }
+
+  // Clear search and tab filters so the shared item is guaranteed visible
+  if (state.searchQuery) {
+    state.searchQuery = '';
+    globalSearchInput.value = '';
+    globalSearchClear.classList.add('hidden');
+  }
+  if (target.type === 'notice') {
+    state.filters.noticeCategory = 'All';
+  } else if (target.type === 'partner') {
+    state.filters.partnerSubject = 'All';
+  } else if (target.type === 'resource') {
+    state.filters.resourceSubject = 'All';
+    state.filters.resourceType = 'All';
+  }
+
+  state.pages[meta.listKey] = Math.floor(itemIndex / ITEMS_PER_PAGE) + 1;
+  state.activeView = meta.view;
+  state.lastNonSearchView = meta.view;
+
+  try {
+    window.history.replaceState({}, document.title, `${window.location.pathname}#${meta.view}`);
+  } catch {
+    // Ignore history API errors.
+  }
+
+  render();
+
+  const cardEl = Array.from(mainContent.querySelectorAll(`[${meta.attr}]`)).find(
+    (el) => el.getAttribute(meta.attr) === target.id,
+  );
+  if (cardEl) {
+    window.requestAnimationFrame(() => {
+      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      cardEl.classList.remove('is-shared-highlight');
+      void cardEl.offsetWidth;
+      cardEl.classList.add('is-shared-highlight');
+      window.setTimeout(() => {
+        if (cardEl.isConnected) {
+          cardEl.classList.remove('is-shared-highlight');
+        }
+      }, 2800);
+    });
+  }
+  return true;
 }
 
 /* --------------------------------------------------------------------------
@@ -510,6 +710,9 @@ function renderNoticeCard(notice, highlightQuery = '') {
       ${renderCollapsibleBody(notice.description, `notice:${notice.id}`, highlightQuery)}
       <div class="item-card-footer">
         <span class="meta-line">Posted by <strong>${escapeHTML(notice.authorName || 'Student')}</strong>${expiryMeta}</span>
+        <div class="item-footer-actions">
+          ${renderShareButton('notice', notice.id)}
+        </div>
       </div>
     </article>
   `;
@@ -577,15 +780,18 @@ function renderPartnerCard(partner, highlightQuery = '') {
 
       <div class="item-card-footer">
         <span class="meta-line tabular">${escapeHTML(formatDateTime(partner.createdAt))}${expiryMeta}</span>
-        <button
-          type="button"
-          class="btn btn-secondary btn-sm"
-          data-action="copy-contact"
-          data-contact="${escapeHTML(partner.contact)}"
-        >
-          ${ICONS.copy}
-          <span>Copy Contact</span>
-        </button>
+        <div class="item-footer-actions">
+          ${renderShareButton('partner', partner.id)}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-action="copy-contact"
+            data-contact="${escapeHTML(partner.contact)}"
+          >
+            ${ICONS.copy}
+            <span>Copy Contact</span>
+          </button>
+        </div>
       </div>
     </article>
   `;
@@ -666,7 +872,10 @@ function renderResourceCard(resource, highlightQuery = '') {
 
       <div class="item-card-footer">
         <span class="meta-line">Shared by <strong>${escapeHTML(resource.authorName || 'Student')}</strong></span>
-        ${footerActionHtml}
+        <div class="item-footer-actions">
+          ${renderShareButton('resource', resource.id)}
+          ${footerActionHtml}
+        </div>
       </div>
     </article>
   `;
@@ -1718,6 +1927,7 @@ function openCompleteProfileModal() {
         signOutBtn.textContent = 'Signing out...';
         unsubscribeRealtime();
         unsubscribeAuth();
+        clearPendingShare();
         try {
           await logoutUser();
         } catch {
@@ -1780,7 +1990,12 @@ function openCompleteProfileModal() {
           });
           state.session = result.user;
           closeModal(true);
-          render();
+          const pendingShare = consumePendingShare();
+          if (pendingShare) {
+            navigateToSharedItem(pendingShare);
+          } else {
+            render();
+          }
           showToast('Profile completed! Welcome to CampusConnect.', 'success');
         } catch (err) {
           const message = err?.message || 'Could not save your profile. Please try again.';
@@ -3580,6 +3795,40 @@ document.addEventListener('click', async (e) => {
       }
       break;
     }
+    case 'share-item': {
+      const details = getShareDetails(actionBtn.dataset.shareType, id);
+      if (!details) {
+        showToast('This shared item is no longer available.', 'info');
+        break;
+      }
+
+      let shared = false;
+      if (typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            title: details.title,
+            text: details.text,
+            url: details.url,
+          });
+          shared = true;
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            break;
+          }
+          // Fall back to clipboard copy on non-abort errors.
+        }
+      }
+
+      if (!shared) {
+        try {
+          await copyToClipboard(details.url);
+          showToast('Link copied! Share it anywhere.', 'success');
+        } catch {
+          showToast('Could not copy link. Please try again.', 'error');
+        }
+      }
+      break;
+    }
     case 'confirm-clear-data':
       openConfirmModal({
         title: 'Clear your data?',
@@ -3643,6 +3892,7 @@ let unsubscribeAuth = () => {};
 logoutBtn.addEventListener('click', async () => {
   unsubscribeRealtime();
   unsubscribeAuth();
+  clearPendingShare();
   try {
     await logoutUser();
   } catch {
@@ -3744,13 +3994,16 @@ async function refreshResourcesSafe() {
 async function init() {
   syncThemeUI(state.theme);
 
+  const urlShareTarget = getShareTargetFromUrl();
   if (!isSupabaseConfigured) {
+    if (urlShareTarget) savePendingShare(urlShareTarget);
     window.location.replace('./index.html');
     return;
   }
 
   const session = await loadCurrentSession();
   if (!session) {
+    if (urlShareTarget) savePendingShare(urlShareTarget);
     window.location.replace('./index.html');
     return;
   }
@@ -3764,10 +4017,20 @@ async function init() {
   state.notices = notices;
   state.partners = partners;
   state.resources = resources;
-  render();
 
+  const activeShareTarget = urlShareTarget || loadPendingShare();
   if (!isProfileComplete(state.session)) {
+    if (urlShareTarget) {
+      savePendingShare(urlShareTarget);
+      scrubShareQueryParams();
+    }
+    render();
     openCompleteProfileModal();
+  } else if (activeShareTarget) {
+    clearPendingShare();
+    navigateToSharedItem(activeShareTarget);
+  } else {
+    render();
   }
 
   // Monitor auth state (handles sign-out in another tab or expired session)
@@ -3816,6 +4079,8 @@ init().catch((err) => {
     message: err?.message,
   });
   if (err?.status === 401) {
+    const urlShareTarget = getShareTargetFromUrl();
+    if (urlShareTarget) savePendingShare(urlShareTarget);
     window.location.replace('./index.html');
     return;
   }

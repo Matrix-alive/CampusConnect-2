@@ -542,6 +542,29 @@
         hashParams.has('refresh_token') ||
         searchParams.has('code');
 
+      // Preserve validated internal deep-link targets if a shared URL lands on index.html directly
+      const PENDING_SHARE_KEY = 'cc_pending_share';
+      const VALID_SHARE_TYPES = new Set(['notice', 'partner', 'resource']);
+      const SAFE_SHARE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+      const rawShareType = (searchParams.get('type') || '').trim().toLowerCase();
+      const rawShareId = (searchParams.get('id') || '').trim();
+      const hasPendingShareParam =
+        !hasVerifyError &&
+        !hasRecoveryCallback &&
+        !hasVerificationSuccess &&
+        VALID_SHARE_TYPES.has(rawShareType) &&
+        SAFE_SHARE_ID_RE.test(rawShareId);
+      if (hasPendingShareParam) {
+        try {
+          sessionStorage.setItem(
+            PENDING_SHARE_KEY,
+            JSON.stringify({ type: rawShareType, id: rawShareId }),
+          );
+        } catch {
+          // Ignore storage access errors.
+        }
+      }
+
       let lastVerificationEmail = '';
       let inRecoveryMode = hasRecoveryCallback || window.location.hash.includes('recovery');
       let inVerificationMode = hasVerifyError || hasVerificationSuccess;
@@ -708,6 +731,15 @@
       getActiveAuthSession().then((session) => {
         if (shouldCleanCallbackUrl) {
           window.history.replaceState({}, document.title, window.location.pathname);
+        } else if (hasPendingShareParam) {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('type');
+          cleanUrl.searchParams.delete('id');
+          window.history.replaceState(
+            {},
+            document.title,
+            `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`,
+          );
         }
         if (session && !inRecoveryMode && !inVerificationMode) {
           window.location.replace('./app.html');
